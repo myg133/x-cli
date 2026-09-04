@@ -20,6 +20,9 @@
 
 - `SKILL.md`（入口）
 - `references/commands.md` / `references/auth-references.md` / `references/workflow-references.md` / `references/troubleshooting.md` / `references/scope.md`
+- `references/x-cli.clispec.yaml`（x-cli 命令定义，Agent 可结构化调用）
+- `templates/business-skill.yaml`（业务 skill 生成模板）
+- `templates/example-*.yaml`（模板使用示例）
 - `distribution.md`（本文档）
 - `examples/*.md`（5 个端到端范例）
 
@@ -157,11 +160,15 @@ x serve --skill C:\Users\me\skills\petstore
 3. `out/x-cli-meta-skill/references/auth-references.md`
 4. `out/x-cli-meta-skill/references/workflow-references.md`
 5. `out/x-cli-meta-skill/references/troubleshooting.md`
-6. `out/x-cli-meta-skill/distribution.md`
+6. `out/x-cli-meta-skill/references/scope.md`
+7. `out/x-cli-meta-skill/references/x-cli.clispec.yaml`
+8. `out/x-cli-meta-skill/distribution.md`
 
 可选清单（**强烈建议带上**）：
 
-7. `out/x-cli-meta-skill/examples/*.md`（4 个）
+9. `out/x-cli-meta-skill/examples/*.md`（5 个）
+10. `out/x-cli-meta-skill/templates/business-skill.yaml`
+11. `out/x-cli-meta-skill/templates/example-*.yaml`
 
 不要发（**会污染**）：
 

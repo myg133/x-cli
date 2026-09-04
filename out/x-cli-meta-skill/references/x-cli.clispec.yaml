@@ -1,0 +1,145 @@
+# x-cli CliSpec
+name: x-cli
+description: x-cli tool definition
+tools:
+  - name: x_parse
+    description: Parse OpenAPI and print IR (debug)
+    command: x
+    subcommand:
+      - parse
+    args:
+      - name: openapi
+        description: OpenAPI file path (yaml/json)
+        position: 0
+        required: true
+        schema:
+          name: string
+          json_schema:
+            type: string
+    output: json
+
+  - name: x_emit
+    description: Parse and generate skill
+    command: x
+    subcommand:
+      - emit
+    args:
+      - name: openapi
+        description: OpenAPI file path
+        position: 0
+        required: true
+        schema:
+          name: string
+          json_schema:
+            type: string
+      - name: out
+        description: Output directory
+        flag: --out
+        shorthand: -o
+        required: true
+        schema:
+          name: string
+          json_schema:
+            type: string
+      - name: workflow
+        description: workflow.yaml path (repeatable)
+        flag: --workflow
+        repeatable: true
+        schema:
+          name: string
+          json_schema:
+            type: string
+      - name: cli_tools
+        description: CLI tools definition file (CliSpec YAML)
+        flag: --cli-tools
+        schema:
+          name: string
+          json_schema:
+            type: string
+      - name: format
+        description: Output format
+        flag: --format
+        default: markdown
+        schema:
+          name: string
+          json_schema:
+            type: string
+            enum:
+              - markdown
+              - anthropic
+              - openai
+              - mcp
+    output: text
+
+  - name: x_validate
+    description: Validate workflow.yaml syntax and alignment with OpenAPI
+    command: x
+    subcommand:
+      - validate
+    args:
+      - name: workflow
+        description: workflow.yaml file path
+        flag: --workflow
+        shorthand: -w
+        required: true
+        schema:
+          name: string
+          json_schema:
+            type: string
+      - name: openapi
+        description: OpenAPI file path (for endpoint id validation)
+        flag: --openapi
+        shorthand: -o
+        required: true
+        schema:
+          name: string
+          json_schema:
+            type: string
+    output: text
+
+  - name: x_serve
+    description: Start stdio JSON-RPC/MCP service
+    command: x
+    subcommand:
+      - serve
+    args:
+      - name: skill
+        description: Skill directory (with .x-cli/ir.json)
+        flag: --skill
+        shorthand: -s
+        required: true
+        schema:
+          name: string
+          json_schema:
+            type: string
+      - name: mcp
+        description: Use MCP protocol
+        flag: --mcp
+        schema:
+          name: boolean
+          json_schema:
+            type: boolean
+      - name: base_url
+        description: Override base URL
+        flag: --base-url
+        schema:
+          name: string
+          json_schema:
+            type: string
+      - name: auth_bearer
+        description: Bearer token
+        flag: --auth-bearer
+        repeatable: true
+        schema:
+          name: string
+          json_schema:
+            type: string
+      - name: auth_header
+        description: Custom header (KEY=VALUE format)
+        flag: --auth-header
+        repeatable: true
+        schema:
+          name: string
+          json_schema:
+            type: string
+    output: text

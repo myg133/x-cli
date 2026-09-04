@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 use x_cli_core::ir::{ApiSpec, CliSpec, Workflow};
 use x_cli_core::parse_auth_config_str;
-use x_cli_core::{parse_cli_spec, parse_openapi, parse_workflow};
+use x_cli_core::{parse_cli_spec, parse_openapi, parse_workflow, validate_with_spec};
 use x_cli_emitter_mcp::McpEmitter;
 use x_cli_emitter_md::{MarkdownEmitter, SkillEmitter, SkillFormat};
 use x_cli_runtime::{serve_mcp_stdio, serve_stdio, HttpCaller, Session};
@@ -89,6 +89,15 @@ enum Cmd {
         #[arg(long, value_name = "KEY=VALUE")]
         auth_header: Vec<String>,
     },
+    /// 验证 workflow.yaml 语法和与 OpenAPI 的对齐
+    Validate {
+        /// workflow.yaml 文件路径
+        #[arg(short, long)]
+        workflow: PathBuf,
+        /// OpenAPI 文件路径（用于校验 endpoint id）
+        #[arg(short, long)]
+        openapi: PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -118,7 +127,44 @@ async fn main() -> Result<()> {
             auth_bearer,
             auth_header,
         } => cmd_serve(skill, mcp, base_url, auth_bearer, auth_header).await,
+        Cmd::Validate { workflow, openapi } => cmd_validate(workflow, openapi),
     }
+}
+
+fn cmd_validate(workflow_path: PathBuf, openapi_path: PathBuf) -> Result<()> {
+    // 解析 OpenAPI
+    let spec = parse_openapi(&openapi_path).context("parse openapi")?;
+
+    // 解析 workflow
+    let workflow = parse_workflow(&workflow_path).context("parse workflow")?;
+
+    // 验证与 spec 的对齐
+    validate_with_spec(&workflow, &spec).context("validate workflow")?;
+
+    println!("✓ workflow 验证通过");
+    println!("  - 步骤: {}", workflow.steps.len());
+    println!(
+        "  - 引用 endpoint: {}",
+        workflow
+            .steps
+            .iter()
+            .map(|s| &s.endpoint)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    );
+    if !workflow.inputs.is_empty() {
+        println!(
+            "  - inputs: {}",
+            workflow
+                .inputs
+                .iter()
+                .map(|i| i.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+
+    Ok(())
 }
 
 fn cmd_parse(openapi: PathBuf) -> Result<()> {

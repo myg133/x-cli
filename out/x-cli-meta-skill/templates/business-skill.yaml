@@ -1,0 +1,99 @@
+# 业务 Skill 生成模板
+#
+# 用法：
+# 1. 复制此模板到工作目录
+# 2. 填充 {{ }} 中的占位符
+# 3. 用 x_validate 验证 workflow.yaml
+# 4. 用 x_emit 生成业务 skill
+#
+# 此模板定义了生成业务 skill 所需的所有信息。
+
+# ============================================================
+# 元信息
+# ============================================================
+meta:
+  # skill 名称（唯一标识，英文，kebab-case）
+  name: "{{ skill-name }}"
+  
+  # skill 描述（中文，一句话说明这个 skill 做什么）
+  description: "{{ 一句话描述 }}"
+  
+  # 作者（FDE Agent / 人工）
+  author: "FDE Agent"
+  
+  # 版本
+  version: "0.1.0"
+  
+  # 创建时间（ISO 8601 格式）
+  created: "{{ created_at }}"
+  
+  # 标签（用于搜索和分类）
+  tags:
+    - "{{ tag1 }}"
+    - "{{ tag2 }}"
+
+# ============================================================
+# 源定义
+# ============================================================
+sources:
+  # OpenAPI 源（至少有一个）
+  openapi:
+    path: "{{ path/to/openapi.yaml }}"
+    # 如果是 URL，用这个格式：
+    # url: "https://api.example.com/openapi.json"
+    
+  # CLI 工具定义（可选，如果有的话）
+  cli_spec:
+    path: "{{ path/to/cli-tools.yaml }}"
+    # 如果没有 CLI 工具，删除此字段
+
+# ============================================================
+# 业务域
+# ============================================================
+# 按业务语义组织 endpoint，不是按 OpenAPI 的 tag
+domains:
+  - name: "{{ domain-name }}"
+    description: "{{ 业务域描述 }}"
+    # 这个域包含哪些 endpoint
+    endpoints:
+      - endpoint_id: "{{ domain__get__/api/path }}"
+        usage: "{{ 这个接口怎么用 }}"
+      - endpoint_id: "{{ domain__post__/api/path }}"
+        usage: "{{ 这个接口怎么用 }}"
+
+# ============================================================
+# Workflow 定义
+# ============================================================
+workflows:
+  - name: "{{ workflow-name }}"
+    description: |
+      {{ 多行业务描述，说明这个 workflow 做什么 }}
+    priority: high  # high / medium / low
+    
+    # 外部输入（运行时由用户/agent 提供）
+    inputs:
+      - name: "{{ input-name }}"
+        type: string  # string / number / boolean / object / array
+        description: "{{ 参数描述 }}"
+        required: true
+        default: "{{ 默认值 }}"  # 可选
+        
+    # 工作流步骤
+    steps:
+      - name: "{{ step-name }}"
+        description: "{{ 步骤描述 }}"
+        endpoint: "{{ endpoint_id }}"
+        # 依赖（可选，默认按数组顺序执行）
+        depends_on: ["{{ 上一步名称 }}"]
+        inputs:
+          # 根据 endpoint 的参数类型选择填写
+          path_params:
+            param_name: "$input.input_name"
+          query:
+            param_name: "$input.input_name"
+          headers:
+            param_name: "$input.input_name"
+          body:
+            field_name: "$input.input_name"
+            # 引用上一步的输出
+            from_step: "$steps.step_name.response.body.field"

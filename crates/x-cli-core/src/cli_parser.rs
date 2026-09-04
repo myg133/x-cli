@@ -60,6 +60,22 @@ mod tests {
     use crate::ir::CliOutputType;
 
     #[test]
+    fn parse_x_cli_clispec() {
+        // 验证 x-cli 自带的 CliSpec 格式正确
+        let yaml = include_str!("../../../out/x-cli-meta-skill/references/x-cli.clispec.yaml");
+        let spec = parse_cli_spec_str(yaml).expect("x-cli.clispec.yaml should be valid");
+
+        // 应该包含 4 个工具：parse, emit, validate, serve
+        assert_eq!(spec.tools.len(), 4);
+
+        let tool_names: Vec<_> = spec.tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(tool_names.contains(&"x_parse"), "should have x_parse");
+        assert!(tool_names.contains(&"x_emit"), "should have x_emit");
+        assert!(tool_names.contains(&"x_validate"), "should have x_validate");
+        assert!(tool_names.contains(&"x_serve"), "should have x_serve");
+    }
+
+    #[test]
     fn parse_basic_cli_tools() {
         let yaml = r#"
 tools:

@@ -25,4 +25,4 @@ pub use ir::{
 };
 pub use openapi::{parse_openapi, parse_openapi_str, parse_openapi_str_json};
 pub use protocol::{RpcError, RpcMethod, RpcRequest, RpcResponse};
-pub use workflow::{parse_workflow, parse_workflow_str};
+pub use workflow::{parse_workflow, parse_workflow_str, validate_with_spec};

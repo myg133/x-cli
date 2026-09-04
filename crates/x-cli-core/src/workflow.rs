@@ -85,6 +85,63 @@ fn check_refs(
     Ok(())
 }
 
+/// 验证 workflow 与 ApiSpec 的对齐
+///
+/// 检查：
+/// - 所有 `endpoint` id 必须在 ApiSpec.endpoints 中存在
+/// - 所有 `$input.xxx` 引用必须在 workflow.inputs 中定义
+/// - 标准 validate() 校验（步骤名唯一、依赖链无环等）
+pub fn validate_with_spec(w: &Workflow, spec: &crate::ir::ApiSpec) -> Result<()> {
+    // 先做标准校验
+    validate(w)?;
+
+    // 校验 endpoint id 存在
+    for step in &w.steps {
+        if !spec.endpoints.contains_key(&step.endpoint) {
+            return Err(Error::InvalidIr(format!(
+                "step `{}` 引用了不存在的 endpoint `{}`\n可用 endpoint: {:?}",
+                step.name,
+                step.endpoint,
+                spec.endpoints.keys().collect::<Vec<_>>()
+            )));
+        }
+    }
+
+    // 校验 $input.xxx 引用
+    let input_names: std::collections::HashSet<_> =
+        w.inputs.iter().map(|i| i.name.as_str()).collect();
+    for step in &w.steps {
+        check_input_refs(&step.inputs.path_params, &input_names, &step.name)?;
+        check_input_refs(&step.inputs.query, &input_names, &step.name)?;
+        check_input_refs(&step.inputs.headers, &input_names, &step.name)?;
+        check_input_refs(&step.inputs.body, &input_names, &step.name)?;
+    }
+
+    Ok(())
+}
+
+fn check_input_refs(
+    map: &std::collections::BTreeMap<String, String>,
+    input_names: &std::collections::HashSet<&str>,
+    step_name: &str,
+) -> Result<()> {
+    use crate::ir::InputRef;
+    for (k, v) in map {
+        match InputRef::parse(v) {
+            InputRef::Input(name) => {
+                if !input_names.contains(name.as_str()) {
+                    return Err(Error::InvalidIr(format!(
+                        "step `{}` 引用了未定义的 input `{}` (field {})\n已定义的 inputs: {:?}",
+                        step_name, name, k, input_names
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// 检测 workflow DAG 中的环
 fn detect_cycles(w: &Workflow) -> Result<()> {
     use std::collections::HashMap;

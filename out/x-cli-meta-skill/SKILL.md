@@ -51,6 +51,27 @@ x --version
 
 ---
 
+## 第一步半：了解 x-cli 的能力（CliSpec）
+
+x-cli 提供了完整的命令定义（CliSpec），位于 `references/x-cli.clispec.yaml`（纯英文，YAML 格式）。
+
+这个 CliSpec 描述了 x-cli 的所有子命令和参数，Agent 可以：
+
+1. **加载 CliSpec** — 了解 x-cli 能做什么
+2. **引用 CliSpec** — 在生成业务 skill 时，知道 x-cli 提供哪些命令
+3. **用 MCP 方式调用 x-cli** — 通过 MCP protocol 调 x-cli 的命令
+
+**x-cli CliSpec 核心命令**：
+
+| 命令 | 用途 |
+|---|---|
+| `x_parse` | 解析 OpenAPI，打印 IR（debug） |
+| `x_emit` | 生成业务 skill |
+| `x_validate` | 验证 workflow 语法 |
+| `x_serve` | 启动 MCP 服务 |
+
+---
+
 ## 第二步：理解两种源（OpenAPI / CLI）是平等的
 
 **OpenAPI 和 CLI 工具是平行的一等公民**，走完全相同的两层逻辑。区别只是源不同，你的分析方式不同，但到 workflow 抽象和 `x emit` 打包的流程是一样的。
@@ -145,7 +166,77 @@ x parse-cli-spec <cli-spec.yaml>
 
 ---
 
-## 第四步：设计业务编排（workflow）
+## 第四步：使用模板生成业务 Skill
+
+用 `templates/business-skill.yaml` 模板来组织生成的 skill 信息。
+
+### 模板结构
+
+```yaml
+# 元信息
+meta:
+  name: "{{ skill-name }}"
+  description: "{{ 描述 }}"
+  author: "FDE Agent"
+  version: "0.1.0"
+
+# 源定义
+sources:
+  openapi:
+    path: "{{ path/to/openapi.yaml }}"
+  cli_spec:
+    path: "{{ path/to/cli-tools.yaml }}"
+
+# 业务域
+domains:
+  - name: "{{ domain-name }}"
+    description: "{{ 业务域描述 }}"
+    endpoints:
+      - endpoint_id: "{{ domain__get__/api/path }}"
+        usage: "{{ 这个接口怎么用 }}"
+
+# Workflow 定义
+workflows:
+  - name: "{{ workflow-name }}"
+    description: |
+      {{ 多行业务描述 }}
+    inputs:
+      - name: "{{ input-name }}"
+        type: string
+        required: true
+    steps:
+      - name: "{{ step-name }}"
+        endpoint: "{{ endpoint_id }}"
+        depends_on: ["{{ 上一步 }}"]
+        inputs:
+          body:
+            field: "$input.input_name"
+```
+
+### 使用步骤
+
+1. **复制模板**
+   ```bash
+   cp templates/business-skill.yaml ./generated/my-skill.yaml
+   ```
+
+2. **填充信息**
+   - 填 `meta` 元信息
+   - 填 `sources` 源路径
+   - 填 `domains` 业务域（用 `x_parse` 看有哪些 endpoint）
+   - 填 `workflows` 工作流（用 `x_validate` 验证）
+
+3. **参考示例**
+   - `templates/example-leave-request.yaml` — 完整的请假申请示例
+
+### 模板路径
+
+- 主模板：`templates/business-skill.yaml`
+- 使用示例：`templates/example-leave-request.yaml`
+
+---
+
+## 第五步：设计业务编排（workflow）
 
 这是**业务抽象的核心**。workflow 把多个步骤（无论是 OpenAPI 调用还是 CLI 命令）串成一个业务操作。
 
@@ -264,7 +355,36 @@ Layer 2 调用时：
 
 ---
 
-## 第五步：打包成业务 skill
+## 第六步：验证 workflow（必做）
+
+写完 workflow.yaml 后，**必须用 `x validate` 验证语法和与 OpenAPI 的对齐**：
+
+```bash
+x validate --workflow <workflow.yaml> --openapi <openapi.yaml>
+```
+
+### 验证内容
+
+| 检查项 | 如果失败 |
+|---|---|
+| endpoint id 存在 | 报告可用 id 列表 |
+| `$input.xxx` 已定义 | 报告已定义的 inputs |
+| 无环依赖 | 报告 cycle 位置 |
+| 步骤名唯一 | 报告重复的步骤名 |
+
+**示例**：引用不存在的 endpoint 时会报错：
+
+```
+Error: validate workflow
+
+Caused by:
+    IR 不合法: step `step1` 引用了不存在的 endpoint `nonexistent__get__/api`
+    可用 endpoint: ["pet__get__pets", "pet__get__pets_petId", ...]
+```
+
+**不要跳过这一步**。有语法错误时直接 emit 会失败，但提前 validate 能让你更早发现并修正。
+
+## 第七步：打包成业务 skill
 
 分析完业务、写好 workflow 和 CliSpec 后，用 `x emit` 打包：
 
@@ -305,7 +425,7 @@ x emit <openapi.yaml> --out ./generated/<name>-skill \
 
 ---
 
-## 第六步：验证生成的 skill
+## 第八步：验证生成的 skill
 
 打包后，验证业务 skill 是否可用：
 
@@ -334,7 +454,7 @@ echo '{"jsonrpc":"2.0","id":3,"method":"workflow.run","params":{
 
 ---
 
-## 第七步：交付
+## 第九步：交付
 
 把生成的业务 skill 目录路径告诉用户。用户（或业务 agent）在 Layer 2 加载这个 skill 即可使用。
 

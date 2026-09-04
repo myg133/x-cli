@@ -4,6 +4,18 @@
 >
 > **前提**：binary 已通过 npm 装到 PATH（`pnpm install -g @myg133/x-cli`）。
 
+## x-cli CliSpec
+
+x-cli 的完整命令定义在 `x-cli.clispec.yaml`。这个 CliSpec 可以：
+
+1. **Agent 结构化了解 x-cli 能力** — 不依赖自然语言描述
+2. **生成业务 skill 时引用** — 知道 x-cli 提供哪些命令
+3. **用 MCP 方式调用 x-cli** — 通过 MCP protocol 调 x-cli 的命令
+
+**CliSpec 路径**：`references/x-cli.clispec.yaml`
+
+---
+
 ## 全局
 
 ```bash
@@ -95,6 +107,47 @@ emit 时如果 workflow.yaml 引用了不存在的 endpoint_id，**会 bail**（
 ```
 Error: workflow `买宠物并查询订单` 引用了不存在的 endpoint `pet__post__pets_typo`
 ```
+
+## `x validate --workflow FILE --openapi FILE`
+
+**作用**：验证 workflow.yaml 语法和与 OpenAPI 的对齐。**agent 写完 workflow 后必跑这个**。
+
+```bash
+x validate --workflow workflow.yaml --openapi openapi.yaml
+```
+
+### 验证内容
+
+| 检查项 | 错误示例 |
+|---|---|
+| 语法正确 | YAML 格式错误 |
+| 步骤名唯一 | 两个 step 都叫 `step1` |
+| `endpoint` id 存在 | 引用 `nonexistent__get__/api` |
+| `$input.xxx` 已定义 | 引用 `missing_input` 但 inputs 里没有 |
+| `$steps.xxx` 已定义 | 引用不存在的 step |
+| 无自依赖 | `depends_on: [self]` |
+| 无环依赖 | A→B→C→A |
+
+### 成功输出
+
+```
+✓ workflow 验证通过
+  - 步骤: 2
+  - 引用 endpoint: 2
+  - inputs: petName, petId
+```
+
+### 失败输出
+
+```
+Error: validate workflow
+
+Caused by:
+    IR 不合法: step `step1` 引用了不存在的 endpoint `nonexistent__get__/api`
+    可用 endpoint: ["pet__get__pets", "pet__get__pets_petId", ...]
+```
+
+**重要**：这是 x-cli 唯一能验证 workflow 语法的方式。**不要跳过这个步骤**。
 
 ## `x serve --skill DIR`
 

@@ -1,0 +1,171 @@
+# 业务 Skill 生成模板 — 使用示例
+#
+# 此文件展示如何用 templates/business-skill.yaml 生成请假申请 skill。
+# 这是一个完整的示例，展示了从模板到产出的全过程。
+
+# ============================================================
+# 元信息
+# ============================================================
+meta:
+  name: oa-leave-request
+  description: OA 系统请假申请 skill，支持登录、提交请假、查询进度
+  author: FDE Agent
+  version: 0.1.0
+  created: "2024-01-15T10:00:00Z"
+  tags:
+    - oa
+    - hr
+    - workflow
+
+# ============================================================
+# 源定义
+# ============================================================
+sources:
+  openapi:
+    path: "../sources/oa-api.yaml"
+  cli_spec:
+    path: "../sources/oa-cli.clispec.yaml"
+
+# ============================================================
+# 业务域
+# ============================================================
+domains:
+  - name: 认证
+    description: 用户登录和 token 管理
+    endpoints:
+      - endpoint_id: Auth__post__/api/v1/login
+        usage: 用户登录，获取 access_token
+      - endpoint_id: Auth__post__/api/v1/refresh
+        usage: 刷新 access_token
+
+  - name: 请假
+    description: 请假申请相关操作
+    endpoints:
+      - endpoint_id: Leave__get__/api/v1/leave/types
+        usage: 获取请假类型（年假、病假、事假等）
+      - endpoint_id: Leave__post__/api/v1/leave/requests
+        usage: 提交请假申请
+      - endpoint_id: Leave__get__/api/v1/leave/requests
+        usage: 查询我的请假申请列表
+      - endpoint_id: Leave__get__/api/v1/leave/requests/{requestId}
+        usage: 查询单个请假申请详情
+
+  - name: 通知
+    description: 通知相关操作
+    endpoints:
+      - endpoint_id: Notification__post__/api/v1/notifications
+        usage: 发送通知（请假通过/拒绝后通知申请人）
+
+# ============================================================
+# Workflow 定义
+# ============================================================
+workflows:
+  - name: 提交请假申请
+    description: |
+      完整的请假申请流程：
+      1. 获取请假类型列表
+      2. 用户提交请假申请
+      3. 返回申请结果
+    priority: high
+    
+    inputs:
+      - name: username
+        type: string
+        description: 用户名
+        required: true
+      - name: password
+        type: string
+        description: 密码
+        required: true
+      - name: leave_type
+        type: string
+        description: 请假类型（annual_sick_personal）
+        required: true
+      - name: start_date
+        type: string
+        description: 开始日期（YYYY-MM-DD）
+        required: true
+      - name: end_date
+        type: string
+        description: 结束日期（YYYY-MM-DD）
+        required: true
+      - name: reason
+        type: string
+        description: 请假原因
+        required: true
+        
+    steps:
+      - name: login
+        description: 用户登录获取 token
+        endpoint: Auth__post__/api/v1/login
+        inputs:
+          body:
+            username: "$input.username"
+            password: "$input.password"
+            
+      - name: get_leave_types
+        description: 获取请假类型列表
+        endpoint: Leave__get__/api/v1/leave/types
+        depends_on: [login]
+        inputs:
+          headers:
+            Authorization: "Bearer $steps.login.response.body.access_token"
+            
+      - name: submit_leave
+        description: 提交请假申请
+        endpoint: Leave__post__/api/v1/leave/requests
+        depends_on: [login]
+        inputs:
+          headers:
+            Authorization: "Bearer $steps.login.response.body.access_token"
+          body:
+            leave_type: "$input.leave_type"
+            start_date: "$input.start_date"
+            end_date: "$input.end_date"
+            reason: "$input.reason"
+            
+      - name: notify
+        description: 通知申请人
+        endpoint: Notification__post__/api/v1/notifications
+        depends_on: [submit_leave]
+        inputs:
+          headers:
+            Authorization: "Bearer $steps.login.response.body.access_token"
+          body:
+            user_id: "$steps.login.response.body.user_id"
+            message: "您的请假申请已提交，申请ID: $steps.submit_leave.response.body.request_id"
+
+  - name: 查询请假进度
+    description: |
+      查询请假申请的处理进度：
+      1. 用户登录
+      2. 查询请假列表
+      3. 返回申请详情
+    priority: medium
+    
+    inputs:
+      - name: username
+        type: string
+        description: 用户名
+        required: true
+      - name: password
+        type: string
+        description: 密码
+        required: true
+        
+    steps:
+      - name: login
+        description: 用户登录
+        endpoint: Auth__post__/api/v1/login
+        inputs:
+          body:
+            username: "$input.username"
+            password: "$input.password"
+            
+      - name: list_leaves
+        description: 查询请假列表
+        endpoint: Leave__get__/api/v1/leave/requests
+        depends_on: [login]
+        inputs:
+          headers:
+            Authorization: "Bearer $steps.login.response.body.access_token"
