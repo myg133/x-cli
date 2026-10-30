@@ -35,3 +35,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 async-trait = "0.1"
 schemars = { version = "0.8", features = ["derive"] }
+
+# 开发和测试构建不落调试符号。
+# `cargo test --all-targets` 会把每个集成测试各链成一个二进制，默认每个产一份
+# ~100 MB 的 .pdb，累计能吃掉 12 GB 磁盘。debug = 0 关掉符号后只剩 1 GB 量级。
+# 需要断点调试时临时覆盖：$env:CARGO_PROFILE_DEV_DEBUG=1
+[profile.dev]
+debug = 0
