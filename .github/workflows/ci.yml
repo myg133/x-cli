@@ -2,11 +2,17 @@ name: CI
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
+  pull_request:
+    branches: [main]
 
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  RUSTC_WRAPPER: sccache
+  SCCACHE_GHA_ENABLED: "true"
+  CARGO_INCREMENTAL: 0
 
 jobs:
   # ──────────────────────────────────────────────
@@ -38,6 +44,9 @@ jobs:
             crates/x-cli-emitter-md -> target
             crates/x-cli-emitter-mcp -> target
 
+      - name: 安装 sccache
+        uses: mozilla-actions/sccache-action@v0
+
       - name: Format check
         run: cargo fmt --all -- --check
 
@@ -48,10 +57,7 @@ jobs:
         run: cargo test --workspace --all-targets
 
       - name: Clippy
-        # x-cli v0.1 阶段 clippy warning 不阻塞 merge（防止 onboarding 摩擦）
-        # warning 留待后续 v0.2 修
-        run: cargo clippy --workspace --all-targets -- -W warnings
-        continue-on-error: true
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: 构建发布二进制
         run: cargo build --release --bin x
