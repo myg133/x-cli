@@ -70,16 +70,13 @@ fn check_refs(
 ) -> Result<()> {
     use crate::ir::InputRef;
     for (k, v) in map {
-        match InputRef::parse(v) {
-            InputRef::StepOutput { step, .. } => {
-                if !seen.contains(step.as_str()) {
-                    return Err(Error::InvalidIr(format!(
-                        "step `{}` references unknown step `{}` (field {})",
-                        step_name, step, k
-                    )));
-                }
+        if let InputRef::StepOutput { step, .. } = InputRef::parse(v) {
+            if !seen.contains(step.as_str()) {
+                return Err(Error::InvalidIr(format!(
+                    "step `{}` references unknown step `{}` (field {})",
+                    step_name, step, k
+                )));
             }
-            _ => {}
         }
     }
     Ok(())
@@ -127,16 +124,13 @@ fn check_input_refs(
 ) -> Result<()> {
     use crate::ir::InputRef;
     for (k, v) in map {
-        match InputRef::parse(v) {
-            InputRef::Input(name) => {
-                if !input_names.contains(name.as_str()) {
-                    return Err(Error::InvalidIr(format!(
-                        "step `{}` 引用了未定义的 input `{}` (field {})\n已定义的 inputs: {:?}",
-                        step_name, name, k, input_names
-                    )));
-                }
+        if let InputRef::Input(name) = InputRef::parse(v) {
+            if !input_names.contains(name.as_str()) {
+                return Err(Error::InvalidIr(format!(
+                    "step `{}` 引用了未定义的 input `{}` (field {})\n已定义的 inputs: {:?}",
+                    step_name, name, k, input_names
+                )));
             }
-            _ => {}
         }
     }
     Ok(())

@@ -541,13 +541,13 @@ fn extract_params(
     };
 
     for p in params {
-        let matches = match (&p.location, location) {
-            (x_cli_core::ParamLocation::Path, "path") => true,
-            (x_cli_core::ParamLocation::Query, "query") => true,
-            (x_cli_core::ParamLocation::Header, "header") => true,
-            _ => false,
-        };
-        if matches {
+        let location_matches = matches!(
+            (&p.location, location),
+            (x_cli_core::ParamLocation::Path, "path")
+                | (x_cli_core::ParamLocation::Query, "query")
+                | (x_cli_core::ParamLocation::Header, "header")
+        );
+        if location_matches {
             if let Some(val) = args_map.get(&p.name) {
                 result.insert(p.name.clone(), val.clone());
             }

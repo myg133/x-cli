@@ -245,10 +245,9 @@ async fn cmd_emit(
         "✓ 解析 {} 个接口、{} 个工作流{}，格式 {} 写入 {}",
         spec.endpoints.len(),
         parsed_workflows.len(),
-        if cli_spec.is_some() {
-            format!("、{} 个 CLI 工具", cli_spec.unwrap().tools.len())
-        } else {
-            String::new()
+        match &cli_spec {
+            Some(cs) => format!("、{} 个 CLI 工具", cs.tools.len()),
+            None => String::new(),
         },
         format_name,
         out.display()

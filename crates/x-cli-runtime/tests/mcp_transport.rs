@@ -98,7 +98,7 @@ async fn mcp_tools_list() {
     assert!(!tools.is_empty(), "tools 不应为空");
     // 检查第一个 tool 有正确的结构
     let first = &tools[0];
-    assert!(first["name"].as_str().unwrap().len() > 0);
+    assert!(!first["name"].as_str().unwrap().is_empty());
     assert!(first["inputSchema"]["type"] == "object");
 }
 

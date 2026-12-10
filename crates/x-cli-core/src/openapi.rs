@@ -222,8 +222,7 @@ fn make_endpoint_id(domain: &str, method: HttpMethod, path: &str) -> String {
     let sanitized_path = path
         .trim_start_matches('/')
         .replace('/', "_")
-        .replace('{', "")
-        .replace('}', "");
+        .replace(['{', '}'], "");
     let method_str = match method {
         HttpMethod::Get => "get",
         HttpMethod::Post => "post",

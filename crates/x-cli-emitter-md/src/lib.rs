@@ -397,15 +397,13 @@ fn render_endpoint(ep: &Endpoint, _spec: &ApiSpec) -> String {
         .iter()
         .filter(|p| matches!(p.location, ParamLocation::Path))
         .map(|p| {
-            format!(
-                "        {:?}: \"<{}>\",",
-                p.name,
-                if p.description.is_some() {
-                    p.name.as_str()
-                } else {
-                    p.name.as_str()
-                }
-            )
+            let hint = p
+                .description
+                .as_deref()
+                .map(|d| d.lines().next().unwrap_or("").trim())
+                .filter(|d| !d.is_empty())
+                .unwrap_or(p.name.as_str());
+            format!("        {:?}: \"<{}>\",", p.name, hint)
         })
         .collect();
     if !path_params.is_empty() {
@@ -528,9 +526,11 @@ fn merge_statuses(rs: &[&Response]) -> String {
 ///
 /// 输出 markdown 表格，递归展开 properties。遇到 `recursive: true` 终止。
 /// `depth` 限制嵌套深度（防止误用导致的极深）。
+const MAX_SCHEMA_DEPTH: usize = 4;
+
 fn render_resolved_schema_block(schema: &SchemaRef, depth: usize) -> String {
-    if depth >= 4 {
-        return format!("> 嵌套过深（>4 层），已截断\n");
+    if depth >= MAX_SCHEMA_DEPTH {
+        return "> 嵌套过深（>4 层），已截断\n".to_string();
     }
     let Some(resolved) = &schema.resolved else {
         // 没有 resolved 树：返回原 schema 描述
@@ -551,6 +551,10 @@ fn render_resolved_into(
     depth: usize,
 ) {
     use x_cli_core::ir::SchemaKind;
+    if depth >= MAX_SCHEMA_DEPTH {
+        out.push_str("> 嵌套过深（>4 层），已截断\n");
+        return;
+    }
     match resolved.kind {
         SchemaKind::Object => {
             if let Some(desc) = &schema.description {
@@ -611,7 +615,7 @@ fn render_resolved_into(
             out.push_str(&format!("scalar `{}`\n\n", schema.name));
         }
         SchemaKind::Any => {
-            out.push_str(&format!("any\n\n"));
+            out.push_str("any\n\n");
         }
     }
 }
@@ -787,11 +791,9 @@ fn render_skill_frontmatter(spec: &ApiSpec, workflows: &[Workflow]) -> String {
         if ch.is_alphanumeric() {
             name.push(ch);
             prev_dash = false;
-        } else if matches!(ch, ' ' | '-' | '_') {
-            if !prev_dash && !name.is_empty() {
-                name.push('-');
-                prev_dash = true;
-            }
+        } else if matches!(ch, ' ' | '-' | '_') && !prev_dash && !name.is_empty() {
+            name.push('-');
+            prev_dash = true;
         }
         // 其他字符丢弃
     }
