@@ -4,6 +4,9 @@
 **/*.rs.bk
 Cargo.lock.bak
 
+# Rust 本机 sweep 配置（不入库）
+scripts/rust-sweep.local.json
+
 # 编辑器
 .idea/
 .vscode/*

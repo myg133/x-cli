@@ -10,7 +10,7 @@
 |---|---|
 | 是什么 | `x` CLI —— 把后端 OpenAPI / CLI 工具转成 agent 可加载的 skill（支持 MCP 协议）|
 | Repo | `git@github.com:myg133/x-cli.git`（branch: `main`）|
-| 当前版本 | v0.1.0（已发 tag: v0.1-A → v0.1-H2，共 11 个）|
+| 当前版本 | v0.1.5（已发 tag: v0.1-A → v0.1-H2、v0.1.3、v0.1.4、v0.1.5，共 14 个）|
 | License | MIT OR Apache-2.0 |
 | Stack | Rust 1.75+（`rust-version = "1.75"`），edition 2021，tokio 异步运行时 |
 
@@ -30,8 +30,8 @@ crates/
 | crate | 角色 | 关键文件 |
 |---|---|---|
 | `x-cli` | CLI 入口（`clap` 子命令）| `src/main.rs` |
-| `x-cli-core` | 语义层，IR 全在这里 | `src/ir.rs`（数据模型）/ `openapi.rs`（OAS 解析 + 3.0→3.1 转换）/ `cli_parser.rs`（CliSpec 解析）/ `workflow.rs`（DAG 校验）/ `protocol.rs`（JSON-RPC + 错误码）/ `error.rs` |
-| `x-cli-runtime` | 传输 + 执行 | `src/transport.rs`（`serve_stdio` + generic `serve<R,W>`）/ `http.rs`（`HttpCaller`）/ `workflow_executor.rs`（拓扑执行 + `InputRef` 解析）/ `auth.rs`（`AuthProfile`）|
+| `x-cli-core` | 语义层，IR 全在这里 | `src/ir.rs`（数据模型）/ `openapi.rs`（OAS 解析 + 3.0→3.1 转换）/ `cli_parser.rs`（CliSpec 解析）/ `workflow.rs`（DAG 校验）/ `auth.rs`（认证配置解析）/ `protocol.rs`（JSON-RPC + 错误码）/ `error.rs` |
+| `x-cli-runtime` | 传输 + 执行 | `src/transport.rs`（`serve_stdio` + generic `serve<R,W>`）/ `mcp_transport.rs`（MCP stdio）/ `session.rs`（认证会话 + token 刷新）/ `http.rs`（`HttpCaller`）/ `workflow_executor.rs`（拓扑执行 + `InputRef` 解析）|
 | `x-cli-emitter-md` | skill 渲染 | `src/lib.rs`（`SkillFormat` enum + `SkillEmitter` trait + `MarkdownEmitter`）|
 
 `lib.rs` 的 re-export 模式：`x-cli-core` 的 `lib.rs` 把所有公开类型 re-export（`pub use ir::ApiSpec`），**外部 crate 写 `use x_cli_core::ApiSpec` 而非 `x_cli_core::ir::ApiSpec`**。新加模块保持这个约定。
@@ -79,7 +79,46 @@ cargo fmt --all -- --check             # CI 跑这个
 cargo clippy --workspace --all-targets # 当前 CI 是 warning-only
 ```
 
-CI 配置在 `.github/workflows/ci.yml`，矩阵 `ubuntu-latest` + `windows-latest` + `macos-latest`，job 步骤：fmt check → build → test → clippy → 构建 release 二进制 → 上传 artifacts。打 `v*` tag 时额外触发 npm 发布 + GitHub Release。env 里有 `RUSTFLAGS: -D warnings` —— **任何 warning 都会挂 CI**。
+CI 配置在 `.github/workflows/ci.yml`，矩阵 `ubuntu-latest` + `windows-latest` + `macos-latest`，job 步骤：fmt check → build → test → clippy（**阻塞**）→ 构建 release 二进制 → 上传 artifacts。`main` 分支 push 和 PR 都会触发；打 `v*` tag 时额外触发 npm 发布 + GitHub Release。env 里有 `RUSTFLAGS: -D warnings` —— **任何 warning 都会挂 CI**。
+
+## Rust 构建规范（lint 门禁 + 防缓存膨胀）
+
+### Lint 门禁
+
+- `cargo fmt --all -- --check` —— 提交前必过；
+- `cargo clippy --workspace --all-targets -- -D warnings` —— CI 阻塞，**不许放宽规则来通过**；
+- 默认不写实现注释；`///` / `//!` 只写公开 API 契约；`unsafe` 紧邻处写 `// SAFETY:`；
+- 非测试代码不用 `unwrap()`，用 `Result` + `.with_context(...)`。
+
+### 构建缓存（防膨胀）
+
+**根因**：`target/` 里的 `incremental/` 和 `deps/` 随构建次数单调增长——实测一个项目能堆到 **33 GB**，
+而真正的源码只有 76 MB。`cargo clean` 只是把问题推迟到下次全量重编。
+
+规则：
+
+1. **启用 sccache**（编译结果跨项目共享，不再每个项目各存一份依赖产物）：
+   - 本机：`~/.cargo/config.toml` 写 `[build] rustc-wrapper = "sccache"` + `[env] SCCACHE_DIR = "<用户缓存目录>/sccache"`；
+   - CI：`RUSTC_WRAPPER: sccache` + `SCCACHE_GHA_ENABLED: "true"`（sccache 直接写 Actions 自带缓存，key 自带编译输入与工具链版本）。
+   - **`SCCACHE_DIR` 必须指向稳定目录**：别放 `.aw/tmp` 这类会被清掉的临时区。缓存目录一旦消失，sccache 会静默退化成直通——不报错、命中率归零。
+   - **sccache 不缓存 incremental 编译**：dev profile 默认带 `-C incremental`，会直通不缓存。要让 dev 也命中，设 `CARGO_INCREMENTAL=0`（CI 已设）。
+2. **定期 `cargo sweep`，不要用 `cargo clean`**：
+   ```bash
+   cargo sweep --time 7                              # 只删 7 天前的产物，保留近期增量
+   pwsh -File scripts/rust-sweep.ps1 -DryRun        # 批量扫本机全部 Rust 项目，先看会删什么
+   pwsh -File scripts/rust-sweep.ps1                # 真删
+   ```
+   `scripts/rust-sweep.local.json` 是本机根目录配置（已 gitignore），根目录也可由
+   `RUST_SWEEP_ROOTS` 环境变量给出。
+3. **构建产物不进 `.aw/tmp`**：agent-workspace 的 `.aw/tmp` 是临时区，往里放 `target/` 和 sccache
+   会让工作区无限膨胀（实测踩过 10 GB）。sccache 一律放用户缓存目录。
+4. **禁止把 `target/` 提交进 git**（`.gitignore` 已含 `/target`、`**/target/`）。
+
+| 工具 | 作用 |
+|---|---|
+| `sccache` | 编译结果缓存，跨项目共享 |
+| `cargo-sweep` | 按时间清理过期 target 产物 |
+| `scripts/rust-sweep.ps1` | 批量 sweep 多个 Rust 根目录 |
 
 ## ABI 不变量（**不要破**）
 
