@@ -42,3 +42,11 @@ schemars = { version = "0.8", features = ["derive"] }
 # 需要断点调试时临时覆盖：$env:CARGO_PROFILE_DEV_DEBUG=1
 [profile.dev]
 debug = 0
+
+# 发布构建：剥离符号。
+# 实测（Windows MSVC, v0.1.5）：strip=true 与 false 均为 9.8 MB —— PE 的符号本来就
+# 单独存 PDB，所以 Windows 上看不出差别；主要收益在 Linux / macOS（符号内嵌在产物里），
+# 而 npm 包同时分发 linux-x64 与 darwin-arm64，因此保留。
+# 不加 lto：实测 thin LTO 反而让 Windows 产物涨到 9.9 MB，且增加 CI 构建时间。
+[profile.release]
+strip = true
