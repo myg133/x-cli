@@ -123,7 +123,7 @@ pub async fn serve_mcp<R, W>(
 
 // ── MCP 方法处理 ──
 
-async fn handle_mcp_line(
+pub(crate) async fn handle_mcp_line(
     line: &str,
     spec: &ApiSpec,
     all_workflows: &BTreeMap<String, Arc<Workflow>>,
@@ -315,7 +315,7 @@ fn handle_mcp_cli_call(
 // ── 构建 MCP tools 列表 ──
 
 /// 构建完整的 workflows 映射：用户定义 + 自动生成透传。
-fn build_all_workflows(
+pub(crate) fn build_all_workflows(
     spec: &ApiSpec,
     user_workflows: &BTreeMap<String, Arc<Workflow>>,
 ) -> BTreeMap<String, Arc<Workflow>> {
@@ -595,7 +595,7 @@ fn schema_type_to_mcp(name: &str) -> &str {
 }
 
 /// 从 JSON 行中解析 id。
-fn parse_mcp_id(line: &str) -> RpcId {
+pub(crate) fn parse_mcp_id(line: &str) -> RpcId {
     if let Ok(v) = serde_json::from_str::<Value>(line) {
         if let Some(id) = v.get("id") {
             if id.is_null() {

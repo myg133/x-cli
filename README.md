@@ -77,9 +77,12 @@ echo '{"jsonrpc":"2.0","id":1,"method":"call","params":{
 | `x serve --skill DIR [--base-url URL]` | 启动 stdio JSON-RPC 服务 |
 | `x serve --skill DIR --mcp` | 启动 stdio MCP 服务（已实现） |
 | `x serve --skill DIR --allow-exec` | 允许执行 workflow 里的本地进程步骤（默认拒绝）|
+| `x serve --skill DIR --http 127.0.0.1:8080` | 以 MCP Streamable HTTP 提供服务（隐含 `--mcp`，`POST /mcp`）|
 | `x validate --workflow wf.yaml --openapi spec.yaml` | 校验 workflow 语法与 endpoint 引用（emit 前跑一次，能提前暴露错误）|
 
-> 规划中：HTTP Streamable MCP（`x serve --mcp --http :8080`）**尚未实现** —— `serve` 目前只有 stdio 传输，没有 `--http` 参数。
+> `x serve --skill DIR --http 127.0.0.1:8080` 可以用 MCP Streamable HTTP 方式对外提供服务，路由 `POST /mcp`。
+> **只实现了最小子集**：没有 SSE 流式响应、没有会话（`Mcp-Session-Id`）管理、不校验 `initialize` 顺序。
+> 工具调用是请求/响应模式，长任务会一直占着该请求直到完成。
 
 ## 四种输出格式
 

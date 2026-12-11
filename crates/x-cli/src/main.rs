@@ -16,7 +16,7 @@ use x_cli_core::parse_auth_config_str;
 use x_cli_core::{parse_cli_spec, parse_openapi, parse_workflow, validate_with_spec};
 use x_cli_emitter_mcp::McpEmitter;
 use x_cli_emitter_md::{MarkdownEmitter, SkillEmitter, SkillFormat};
-use x_cli_runtime::{serve_mcp_stdio, serve_stdio, HttpCaller, Session};
+use x_cli_runtime::{serve_mcp_http, serve_mcp_stdio, serve_stdio, HttpCaller, Session};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 enum SkillFormatArg {
@@ -109,6 +109,11 @@ enum Cmd {
         /// 允许执行 workflow 里的本地进程步骤（command）。默认拒绝。
         #[arg(long)]
         allow_exec: bool,
+        /// 以 MCP Streamable HTTP 方式监听（如 `127.0.0.1:8080`），路由 `POST /mcp`
+        ///
+        /// 设置后隐含 `--mcp`。当前不支持 SSE 流式响应：长任务会一直占着该请求直到完成。
+        #[arg(long, value_name = "ADDR")]
+        http: Option<String>,
     },
     /// 验证 workflow.yaml 语法和与 OpenAPI 的对齐
     Validate {
@@ -165,7 +170,19 @@ async fn main() -> Result<()> {
             auth_bearer,
             auth_header,
             allow_exec,
-        } => cmd_serve(skill, mcp, base_url, auth_bearer, auth_header, allow_exec).await,
+            http,
+        } => {
+            cmd_serve(
+                skill,
+                mcp,
+                base_url,
+                auth_bearer,
+                auth_header,
+                allow_exec,
+                http,
+            )
+            .await
+        }
         Cmd::Validate { workflow, openapi } => cmd_validate(workflow, openapi),
     }
 }
@@ -363,6 +380,7 @@ async fn cmd_serve(
     auth_bearer: Vec<String>,
     auth_header: Vec<String>,
     allow_exec: bool,
+    http: Option<String>,
 ) -> Result<()> {
     let ir_path = skill.join(".x-cli").join("ir.json");
     let raw =
@@ -414,7 +432,12 @@ async fn cmd_serve(
     let session = build_session(&skill, base_url.as_deref(), &auth_bearer, &auth_header).await?;
     let caller = HttpCaller::new(session).context("build http caller")?;
 
-    if mcp {
+    // --http 隐含 --mcp：走 MCP 协议的 HTTP 传输（POST /mcp，无 SSE 流式）
+    if let Some(addr) = http {
+        serve_mcp_http(&addr, Arc::new(spec), workflows, cli_spec, base_url, caller)
+            .await
+            .context("serve mcp http")?;
+    } else if mcp {
         serve_mcp_stdio(Arc::new(spec), workflows, cli_spec, base_url, caller).await;
     } else {
         serve_stdio(Arc::new(spec), workflows, base_url, caller).await;
