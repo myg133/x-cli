@@ -16,14 +16,15 @@
 
 ## 工程结构
 
-Cargo workspace，5 个 crate。**依赖方向只向下指**（`x-cli` 是叶节点，`x-cli-core` 不依赖任何内部 crate）。
+Cargo workspace，6 个 crate。**依赖方向只向下指**（`x-cli` 是叶节点，`x-cli-core` 不依赖任何内部 crate）。
 
 ```
 crates/
 ├── x-cli/                    # 二进制 x，CLI 入口（parse / emit / serve）
 ├── x-cli-core/               # IR + OpenAPI 解析 + workflow 解析 + CliSpec 解析 + JSON-RPC schema
 ├── x-cli-runtime/            # stdio JSON-RPC / MCP + HTTP 客户端 + workflow executor + auth
-├── x-cli-emitter-md/         # SkillEmitter trait + 3 个 impl
+├── x-cli-emitter/            # 契约层：SkillFormat enum + SkillEmitter trait
+├── x-cli-emitter-md/         # markdown / anthropic / openai 三种格式的 impl
 └── x-cli-emitter-mcp/         # MCP emitter（mcp-tools.json + 服务器配置）
 ```
 
@@ -32,8 +33,9 @@ crates/
 | `x-cli` | CLI 入口（`clap` 子命令）| `src/main.rs` |
 | `x-cli-core` | 语义层，IR 全在这里 | `src/ir.rs`（数据模型）/ `openapi.rs`（OAS 解析 + 3.0→3.1 转换）/ `cli_parser.rs`（CliSpec 解析）/ `workflow.rs`（DAG 校验）/ `auth.rs`（认证配置解析）/ `protocol.rs`（JSON-RPC + 错误码）/ `error.rs` |
 | `x-cli-runtime` | 传输 + 执行 | `src/transport.rs`（`serve_stdio` + generic `serve<R,W>`）/ `mcp_transport.rs`（MCP stdio）/ `session.rs`（认证会话 + token 刷新）/ `http.rs`（`HttpCaller`）/ `workflow_executor.rs`（拓扑执行 + `InputRef` 解析）|
-| `x-cli-emitter-md` | skill 渲染 | `src/lib.rs`（`SkillFormat` enum + `SkillEmitter` trait + `MarkdownEmitter`）|
-| `x-cli-emitter-mcp` | MCP 描述生成 | `src/lib.rs`（`McpEmitter::emit_mcp` → `mcp-tools.json` + `mcp-server.json`）|
+| `x-cli-emitter` | emitter 契约（无渲染逻辑）| `src/lib.rs`（`SkillFormat` + `SkillEmitter`）|
+| `x-cli-emitter-md` | skill 渲染 | `src/lib.rs`（`MarkdownEmitter`，处理 markdown / anthropic / openai）|
+| `x-cli-emitter-mcp` | MCP 描述生成 | `src/lib.rs`（`McpEmitter` 实现 `SkillEmitter`；持有 `CliSpec` → `mcp-tools.json` + `mcp-server.json`）|
 
 `lib.rs` 的 re-export 模式：`x-cli-core` 的 `lib.rs` 把所有公开类型 re-export（`pub use ir::ApiSpec`），**外部 crate 写 `use x_cli_core::ApiSpec` 而非 `x_cli_core::ir::ApiSpec`**。新加模块保持这个约定。
 

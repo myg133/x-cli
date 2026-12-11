@@ -1706,15 +1706,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-cli-emitter"
+version = "0.1.5"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "x-cli-core",
+]
+
+[[package]]
 name = "x-cli-emitter-mcp"
 version = "0.1.5"
 dependencies = [
  "anyhow",
+ "async-trait",
  "serde",
  "serde_json",
  "serde_yaml",
  "tempfile",
+ "tokio",
  "x-cli-core",
+ "x-cli-emitter",
 ]
 
 [[package]]
@@ -1728,6 +1740,7 @@ dependencies = [
  "serde_yaml",
  "tokio",
  "x-cli-core",
+ "x-cli-emitter",
 ]
 
 [[package]]

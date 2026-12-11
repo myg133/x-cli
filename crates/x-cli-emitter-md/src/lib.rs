@@ -22,30 +22,8 @@ use x_cli_core::ir::{
     Workflow,
 };
 
-/// Skill 输出格式
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SkillFormat {
-    /// 默认：每个 endpoint / workflow 一份 markdown + SKILL.md 索引（适合人读、agent 参考）
-    #[default]
-    Markdown,
-    /// Anthropic 风格：单 SKILL.md 含 frontmatter（描述何时用），不带分文件
-    Anthropic,
-    /// OpenAI function calling：单个 functions.json，含 tools 数组
-    OpenAITools,
-}
-
-/// SkillEmitter trait — 不同平台各自实现
-#[async_trait]
-pub trait SkillEmitter {
-    /// 把 IR 渲染到 out_dir
-    async fn emit(
-        &self,
-        spec: &ApiSpec,
-        workflows: &[Workflow],
-        out_dir: &Path,
-        format: SkillFormat,
-    ) -> Result<()>;
-}
+// 契约（SkillFormat / SkillEmitter）在 x-cli-emitter 里，这里 re-export 保持既有导入路径可用
+pub use x_cli_emitter::{SkillEmitter, SkillFormat};
 
 /// markdown emitter
 pub struct MarkdownEmitter;
@@ -78,6 +56,10 @@ impl SkillEmitter for MarkdownEmitter {
             SkillFormat::Markdown => self.emit_markdown(spec, workflows, out_dir).await,
             SkillFormat::Anthropic => self.emit_anthropic(spec, workflows, out_dir).await,
             SkillFormat::OpenAITools => self.emit_openai(spec, workflows, out_dir).await,
+            // MCP 由 McpEmitter 负责：它需要 CliSpec，不属于这里的三个格式
+            SkillFormat::Mcp => {
+                anyhow::bail!("MarkdownEmitter 不处理 MCP 格式，请使用 McpEmitter")
+            }
         }
     }
 }

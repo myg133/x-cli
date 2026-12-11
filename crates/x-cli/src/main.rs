@@ -27,27 +27,19 @@ enum SkillFormatArg {
 }
 
 impl SkillFormatArg {
-    /// 转成 `SkillFormat`。
-    ///
-    /// MCP 走独立的 `McpEmitter`，不经过 `SkillFormat`，因此返回 `None`
-    /// —— 这样"是否经过 SkillEmitter"由返回值表达，不依赖调用顺序。
-    fn to_skill_format(self) -> Option<SkillFormat> {
+    /// 转成 `SkillFormat`
+    fn to_skill_format(self) -> SkillFormat {
         match self {
-            SkillFormatArg::Markdown => Some(SkillFormat::Markdown),
-            SkillFormatArg::Anthropic => Some(SkillFormat::Anthropic),
-            SkillFormatArg::Openai => Some(SkillFormat::OpenAITools),
-            SkillFormatArg::Mcp => None,
+            SkillFormatArg::Markdown => SkillFormat::Markdown,
+            SkillFormatArg::Anthropic => SkillFormat::Anthropic,
+            SkillFormatArg::Openai => SkillFormat::OpenAITools,
+            SkillFormatArg::Mcp => SkillFormat::Mcp,
         }
     }
 
     /// CLI 输出里展示的格式标签
     fn label(self) -> &'static str {
-        match self {
-            SkillFormatArg::Markdown => "markdown",
-            SkillFormatArg::Anthropic => "anthropic",
-            SkillFormatArg::Openai => "openai-tools",
-            SkillFormatArg::Mcp => "mcp",
-        }
+        self.to_skill_format().label()
     }
 }
 
@@ -321,21 +313,16 @@ async fn cmd_emit(
         None
     };
 
-    match format.to_skill_format() {
-        // MCP 格式：直接用 McpEmitter
-        None => {
-            McpEmitter::emit_mcp(&spec, &parsed_workflows, cli_spec.as_ref(), &out)
-                .context("emit mcp")?;
-        }
-        // 其他格式：走现有的 SkillEmitter trait
-        Some(skill_format) => {
-            let emitter = MarkdownEmitter::new();
-            emitter
-                .emit(&spec, &parsed_workflows, &out, skill_format)
-                .await
-                .context("emit")?;
-        }
-    }
+    // 所有格式（含 MCP）走同一个 trait 方法，只在"选哪个 emitter"上分叉
+    let skill_format = format.to_skill_format();
+    let emitter: Box<dyn SkillEmitter> = match skill_format {
+        SkillFormat::Mcp => Box::new(McpEmitter::new(cli_spec.clone())),
+        _ => Box::new(MarkdownEmitter::new()),
+    };
+    emitter
+        .emit(&spec, &parsed_workflows, &out, skill_format)
+        .await
+        .context("emit skill")?;
 
     // 缓存 IR 供 serve 使用
     let cache_dir = out.join(".x-cli");

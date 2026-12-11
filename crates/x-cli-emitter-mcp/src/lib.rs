@@ -30,9 +30,11 @@ use std::path::Path;
 
 use anyhow::Context;
 use anyhow::Result;
+use async_trait::async_trait;
 use x_cli_core::{
     ApiSpec, CliArg, CliSpec, CliTool, Endpoint, StepInputs, Workflow, WorkflowInput, WorkflowStep,
 };
+use x_cli_emitter::{SkillEmitter, SkillFormat};
 
 /// MCP style tool 定义。
 #[derive(serde::Serialize)]
@@ -72,9 +74,19 @@ pub struct McpToolsCapability {
 }
 
 /// MCP emitter。
-pub struct McpEmitter;
+/// MCP emitter。
+///
+/// 持有 CLI 工具定义，因为 `SkillEmitter` 的通用签名里没有 `CliSpec`——
+/// 其余格式不需要它。这样 MCP 也走同一个 trait 方法，`main.rs` 不必再开特例分支。
+pub struct McpEmitter {
+    cli_spec: Option<CliSpec>,
+}
 
 impl McpEmitter {
+    /// 创建 MCP emitter；`cli_spec` 为可选的 CLI 工具定义
+    pub fn new(cli_spec: Option<CliSpec>) -> Self {
+        Self { cli_spec }
+    }
     /// 生成 MCP skill 目录。
     ///
     /// - `spec` — OpenAPI 解析后的 ApiSpec
@@ -403,6 +415,19 @@ fn auto_generate_workflow(endpoint: &Endpoint) -> Workflow {
 // ── 辅助函数 ──
 
 /// 构建参数 flag/position 的描述信息。
+#[async_trait]
+impl SkillEmitter for McpEmitter {
+    async fn emit(
+        &self,
+        spec: &ApiSpec,
+        workflows: &[Workflow],
+        out_dir: &std::path::Path,
+        _format: SkillFormat,
+    ) -> Result<()> {
+        Self::emit_mcp(spec, workflows, self.cli_spec.as_ref(), out_dir)
+    }
+}
+
 /// 把名字里文件系统不安全的字符替换成 `_`（与 markdown emitter 保持一致）
 fn sanitize_filename(s: &str) -> String {
     s.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_")
@@ -663,6 +688,29 @@ tools:
                 .is_empty(),
             "required: false 的输入不应进 required 列表"
         );
+    }
+
+    #[tokio::test]
+    async fn mcp_emitter_is_reachable_through_skill_emitter_trait() {
+        // 并轨后的契约：MCP 与其它格式走同一个 trait 方法，
+        // main.rs 只需要"选哪个 emitter"，不再有特例分支。
+        let dir = tempfile::tempdir().unwrap();
+        let spec = sample_api_spec();
+        let workflows = sample_workflows();
+
+        let emitter: Box<dyn SkillEmitter> = Box::new(McpEmitter::new(None));
+        emitter
+            .emit(
+                &spec,
+                &workflows,
+                dir.path(),
+                x_cli_emitter::SkillFormat::Mcp,
+            )
+            .await
+            .expect("通过 trait 调用应成功");
+
+        assert!(dir.path().join("mcp-tools.json").exists());
+        assert!(dir.path().join("mcp-server.json").exists());
     }
 
     #[test]

@@ -1,0 +1,12 @@
+[package]
+name = "x-cli-emitter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "x-cli 的 emitter 契约：SkillFormat + SkillEmitter trait"
+
+[dependencies]
+x-cli-core = { path = "../x-cli-core" }
+anyhow.workspace = true
+async-trait.workspace = true

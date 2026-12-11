@@ -4,6 +4,7 @@ members = [
     "crates/x-cli",
     "crates/x-cli-core",
     "crates/x-cli-runtime",
+    "crates/x-cli-emitter",
     "crates/x-cli-emitter-md",
     "crates/x-cli-emitter-mcp",
 ]
@@ -17,6 +18,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 # 内部 crate
 x-cli-core = { path = "crates/x-cli-core" }
+x-cli-emitter = { path = "crates/x-cli-emitter" }
 x-cli-runtime = { path = "crates/x-cli-runtime" }
 x-cli-emitter-md = { path = "crates/x-cli-emitter-md" }
 x-cli-emitter-mcp = { path = "crates/x-cli-emitter-mcp" }
