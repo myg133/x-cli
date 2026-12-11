@@ -72,6 +72,41 @@ fn validate(w: &Workflow) -> Result<()> {
                 )));
             }
         }
+
+        // when：文法必须合法，且引用必须指向已定义的步骤
+        if let Some(raw) = &step.when {
+            let cond = crate::condition::parse_condition(raw)
+                .map_err(|e| Error::InvalidIr(format!("step `{}` 的 when 无效：{e}", step.name)))?;
+            for (side, value) in [("左侧", &cond.left), ("右侧", &cond.right)] {
+                if let crate::ir::InputRef::StepOutput {
+                    step: referenced, ..
+                } = crate::ir::InputRef::parse(value)
+                {
+                    if !seen.contains(referenced.as_str()) {
+                        return Err(Error::InvalidIr(format!(
+                            "step `{}` 的 when {side}引用了未定义的步骤 `{referenced}`",
+                            step.name
+                        )));
+                    }
+                }
+            }
+        }
+
+        // retry：范围必须有界，避免写出"重试一万次"把后端打挂
+        if let Some(retry) = &step.retry {
+            if !(1..=10).contains(&retry.attempts) {
+                return Err(Error::InvalidIr(format!(
+                    "step `{}` 的 retry.attempts 必须在 1..=10，实际 {}",
+                    step.name, retry.attempts
+                )));
+            }
+            if retry.backoff_ms > 60_000 {
+                return Err(Error::InvalidIr(format!(
+                    "step `{}` 的 retry.backoff_ms 不能超过 60000，实际 {}",
+                    step.name, retry.backoff_ms
+                )));
+            }
+        }
     }
 
     // 校验 $steps.<name> 引用

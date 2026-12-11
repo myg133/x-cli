@@ -168,6 +168,12 @@ pub struct WorkflowStepResult {
     /// 该步骤是否失败（`allow_failure: true` 时仍会保留在结果里）
     #[serde(default)]
     pub failed: bool,
+    /// 该步骤是否被跳过（`when` 条件为假，或它依赖的步骤被跳过）
+    #[serde(default)]
+    pub skipped: bool,
+    /// 实际执行次数（含重试；跳过的步骤为 0）
+    #[serde(default)]
+    pub attempts: u32,
 }
 
 /// 标准 JSON-RPC 错误码（JSON-RPC 2.0 规范 + x-cli 扩展）。

@@ -6,10 +6,10 @@
 
 use crate::http::HttpCaller;
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::process::Command;
-use tracing::warn;
+use tracing::{debug, warn};
 use x_cli_core::ir::{ApiSpec, InputRef, StepInputs, Workflow, WorkflowStep};
 use x_cli_core::protocol::{error_code, RpcError, WorkflowRunResult, WorkflowStepResult};
 
@@ -67,23 +67,77 @@ impl WorkflowExecutor {
 
         let mut step_outputs: HashMap<String, Value> = HashMap::new();
         let mut results: Vec<WorkflowStepResult> = Vec::new();
+        // 被跳过的步骤集合：用于"传递跳过"与 outputs 投影
+        let mut skipped: BTreeSet<String> = BTreeSet::new();
+        // 没有 depends_on 时，依赖是"数组里的前一步"
+        let any_depends = workflow.steps.iter().any(|s| !s.depends_on.is_empty());
+        let mut prev: Option<String> = None;
 
         for step in order {
-            // 按动作类型分派：HTTP 调接口，exec 跑本地进程
-            let outcome = match (&step.endpoint, &step.command) {
-                (Some(endpoint), None) => {
-                    self.run_http_step(step, endpoint, &input_obj, &step_outputs)
-                        .await
-                }
-                (None, Some(command)) => {
-                    run_exec_step(step, command, &input_obj, &step_outputs).await
-                }
-                // 二选一已由 x_cli_core::workflow::validate 保证，这里兜底返回而不是 panic
-                _ => StepOutcome::failed(
-                    step,
-                    "step 必须且只能设置 endpoint 或 command 之一".to_string(),
-                ),
+            // 1) 依赖被跳过 → 本步也跳过，避免下游拿着不存在的引用去执行
+            let deps: Vec<&str> = if any_depends {
+                step.depends_on.iter().map(String::as_str).collect()
+            } else {
+                prev.as_deref().into_iter().collect()
             };
+            if let Some(dep) = deps.iter().find(|d| skipped.contains(**d)) {
+                let reason = format!("依赖的步骤 `{dep}` 被跳过");
+                results.push(skipped_result(step, &reason));
+                skipped.insert(step.name.clone());
+                prev = Some(step.name.clone());
+                continue;
+            }
+
+            // 2) when 条件为假 → 跳过
+            if let Some(raw) = &step.when {
+                match eval_condition(raw, &input_obj, &step_outputs) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let reason = format!("when `{raw}` 为假");
+                        results.push(skipped_result(step, &reason));
+                        skipped.insert(step.name.clone());
+                        prev = Some(step.name.clone());
+                        continue;
+                    }
+                    Err(e) => {
+                        return Err(RpcError {
+                            code: error_code::WORKFLOW_INPUT_INVALID,
+                            message: format!("step `{}` 的 when 求值失败：{e}", step.name),
+                            data: None,
+                        })
+                    }
+                }
+            }
+
+            // 3) 执行（含重试）
+            let max_attempts = step.retry.as_ref().map(|r| r.attempts.max(1)).unwrap_or(1);
+            let mut attempts: u32 = 0;
+            let mut outcome = loop {
+                attempts += 1;
+                let o = self.run_step(step, &input_obj, &step_outputs).await;
+                let should_retry = o.error.is_some() && o.retriable && attempts < max_attempts;
+                if !should_retry {
+                    break o;
+                }
+
+                let backoff = step
+                    .retry
+                    .as_ref()
+                    .map(|r| r.backoff_ms.saturating_mul(u64::from(attempts)))
+                    .unwrap_or(0)
+                    .min(60_000);
+                warn!(
+                    step = %step.name,
+                    attempt = attempts,
+                    backoff_ms = backoff,
+                    "workflow step failed, retrying"
+                );
+                if backoff > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
+                }
+            };
+            outcome.result.attempts = attempts;
+            prev = Some(step.name.clone());
 
             // 无论成败都先保留结果与输出信封：agent 需要看到已经完成的步骤
             results.push(outcome.result);
@@ -132,13 +186,25 @@ impl WorkflowExecutor {
         } else {
             let mut projected = serde_json::Map::new();
             for (key, raw) in &workflow.outputs {
-                let value =
-                    resolve_value(raw, &input_obj, &step_outputs).map_err(|e| RpcError {
-                        code: error_code::WORKFLOW_INPUT_INVALID,
-                        message: format!("output `{key}`: {e}"),
-                        data: None,
-                    })?;
-                projected.insert(key.clone(), value);
+                match resolve_value(raw, &input_obj, &step_outputs) {
+                    Ok(value) => {
+                        projected.insert(key.clone(), value);
+                    }
+                    Err(e) => {
+                        // 来源步骤被跳过时省略该字段：宁可少给一个键，
+                        // 也不返回半真半假的值让 agent 误判
+                        if let InputRef::StepOutput { step, .. } = InputRef::parse(raw) {
+                            if skipped.contains(&step) {
+                                continue;
+                            }
+                        }
+                        return Err(RpcError {
+                            code: error_code::WORKFLOW_INPUT_INVALID,
+                            message: format!("output `{key}`: {e}"),
+                            data: None,
+                        });
+                    }
+                }
             }
             Some(Value::Object(projected))
         };
@@ -148,6 +214,27 @@ impl WorkflowExecutor {
             steps: results,
             outputs,
         })
+    }
+
+    /// 单次尝试：按动作类型分派
+    async fn run_step(
+        &self,
+        step: &WorkflowStep,
+        input_obj: &Map<String, Value>,
+        step_outputs: &HashMap<String, Value>,
+    ) -> StepOutcome {
+        match (&step.endpoint, &step.command) {
+            (Some(endpoint), None) => {
+                self.run_http_step(step, endpoint, input_obj, step_outputs)
+                    .await
+            }
+            (None, Some(command)) => run_exec_step(step, command, input_obj, step_outputs).await,
+            // 二选一已由 x_cli_core::workflow::validate 保证，这里兜底返回而不是 panic
+            _ => StepOutcome::failed(
+                step,
+                "step 必须且只能设置 endpoint 或 command 之一".to_string(),
+            ),
+        }
     }
 
     /// 执行一个 HTTP 步骤
@@ -190,7 +277,7 @@ impl WorkflowExecutor {
             Ok(r) => r,
             Err(e) => {
                 warn!(step = %step.name, error = %e, "workflow step HTTP failed");
-                return StepOutcome::failed(step, format!("HTTP failed: {e}"));
+                return StepOutcome::failed_retriable(step, format!("HTTP failed: {e}"));
             }
         };
 
@@ -214,6 +301,8 @@ impl WorkflowExecutor {
             stdout: None,
             stderr: None,
             failed,
+            skipped: false,
+            attempts: 0,
         };
 
         StepOutcome {
@@ -225,6 +314,8 @@ impl WorkflowExecutor {
                 None
             },
             error_code: None,
+            // 5xx 是服务端问题，值得重试；4xx 是请求本身有问题，重试没有意义
+            retriable: status >= 500,
         }
     }
 
@@ -268,12 +359,21 @@ struct StepOutcome {
     error: Option<String>,
     /// 失败时使用的 JSON-RPC 错误码（`None` = WORKFLOW_STEP_FAILED）
     error_code: Option<i32>,
+    /// 这次失败是否值得重试（5xx / 传输错误 / 非零退出码 = 值得；4xx = 不值得）
+    retriable: bool,
 }
 
 impl StepOutcome {
-    /// 构造一个失败结果（默认错误码 `WORKFLOW_STEP_FAILED`）
+    /// 构造一个失败结果（默认错误码 `WORKFLOW_STEP_FAILED`，不重试）
     fn failed(step: &WorkflowStep, message: String) -> Self {
         Self::failed_with_code(step, message, error_code::WORKFLOW_STEP_FAILED)
+    }
+
+    /// 构造一个可重试的失败结果
+    fn failed_retriable(step: &WorkflowStep, message: String) -> Self {
+        let mut o = Self::failed_with_code(step, message, error_code::WORKFLOW_STEP_FAILED);
+        o.retriable = true;
+        o
     }
 
     /// 构造一个带指定错误码的失败结果
@@ -289,12 +389,54 @@ impl StepOutcome {
                 stdout: None,
                 stderr: None,
                 failed: true,
+                skipped: false,
+                attempts: 0,
             },
             envelope: None,
             error: Some(message),
             error_code: Some(code),
+            retriable: false,
         }
     }
+}
+
+/// 构造一个"被跳过"的结果
+fn skipped_result(step: &WorkflowStep, reason: &str) -> WorkflowStepResult {
+    debug!(step = %step.name, reason = %reason, "workflow step skipped");
+    WorkflowStepResult {
+        name: step.name.clone(),
+        kind: step.kind().to_string(),
+        endpoint: step.endpoint.clone(),
+        status: 0,
+        body: Value::Null,
+        exit_code: None,
+        stdout: None,
+        stderr: None,
+        failed: false,
+        skipped: true,
+        attempts: 0,
+    }
+}
+
+/// 求值 step 级 `when` 条件
+fn eval_condition(
+    raw: &str,
+    input_obj: &Map<String, Value>,
+    step_outputs: &HashMap<String, Value>,
+) -> Result<bool, String> {
+    let cond = x_cli_core::parse_condition(raw)?;
+
+    let resolve_side = |side: &str| -> Result<Value, String> {
+        if side.starts_with('$') {
+            resolve_value(side, input_obj, step_outputs)
+        } else {
+            Ok(x_cli_core::parse_operand(side))
+        }
+    };
+
+    let left = resolve_side(&cond.left)?;
+    let right = resolve_side(&cond.right)?;
+    x_cli_core::compare(&left, cond.op, &right)
 }
 
 /// 执行一个进程步骤。
@@ -379,6 +521,8 @@ async fn run_exec_step(
         stdout: Some(stdout),
         stderr: Some(stderr),
         failed: !ok,
+        skipped: false,
+        attempts: 0,
     };
 
     StepOutcome {
@@ -390,6 +534,8 @@ async fn run_exec_step(
             Some(format!("退出码 {exit_code}"))
         },
         error_code: None,
+        // 非零退出码通常是暂时性问题（网络、锁、资源竞争），值得重试
+        retriable: !ok,
     }
 }
 
@@ -479,7 +625,7 @@ fn execution_order(workflow: &Workflow) -> Result<Vec<&WorkflowStep>, RpcError> 
         .map(|(n, _)| *n)
         .collect();
     // 稳定：按数组位置
-    ready.sort_by_key(|n| name_to_idx.get(n).copied().unwrap_or(usize::MAX));
+    ready.sort_by_key(|n| std::cmp::Reverse(name_to_idx.get(n).copied().unwrap_or(usize::MAX)));
 
     let mut order: Vec<&WorkflowStep> = Vec::with_capacity(workflow.steps.len());
     while let Some(name) = ready.pop() {
@@ -503,7 +649,7 @@ fn execution_order(workflow: &Workflow) -> Result<Vec<&WorkflowStep>, RpcError> 
                 }
             }
         }
-        ready.sort_by_key(|n| name_to_idx.get(n).copied().unwrap_or(usize::MAX));
+        ready.sort_by_key(|n| std::cmp::Reverse(name_to_idx.get(n).copied().unwrap_or(usize::MAX)));
     }
 
     Ok(order)

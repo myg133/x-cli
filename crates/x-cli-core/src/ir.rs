@@ -324,6 +324,16 @@ pub struct WorkflowStep {
     /// 供下游步骤通过 `$steps.<name>.exec.exit_code` 判断。
     #[serde(default)]
     pub allow_failure: bool,
+    /// 条件执行：表达式为真才执行；为假则该步骤被跳过，依赖它的步骤也会跳过。
+    ///
+    /// 文法极窄——`<引用> <比较符> <字面量>`，支持 `==` `!=` `>` `<` `>=` `<=`，
+    /// **不支持** `&&` / `||` / 括号。见 `crate::condition`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// 失败重试策略。只重试"可重试失败"（HTTP 5xx / 传输错误 / 非零退出码），
+    /// **HTTP 4xx 不重试**——那是请求本身有问题，重试没有意义。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<Retry>,
     /// 显式依赖：此 step 执行前必须先完成的 step 名字列表。
     /// 不写则按数组顺序隐式依赖前一个 step。
     /// 一旦有任何 step 写了 depends_on，所有 step 都按拓扑序执行。
@@ -346,6 +356,30 @@ impl WorkflowStep {
             "http"
         } else {
             "exec"
+        }
+    }
+}
+
+/// 步骤失败重试策略
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Retry {
+    /// 总尝试次数（含首次执行），范围 1..=10
+    #[serde(default = "default_retry_attempts")]
+    pub attempts: u32,
+    /// 线性退避基数（毫秒）：第 n 次失败后等待 `n * backoff_ms`，单次上限 60 秒
+    #[serde(default)]
+    pub backoff_ms: u64,
+}
+
+fn default_retry_attempts() -> u32 {
+    3
+}
+
+impl Default for Retry {
+    fn default() -> Self {
+        Self {
+            attempts: default_retry_attempts(),
+            backoff_ms: 0,
         }
     }
 }

@@ -299,6 +299,67 @@ steps:
 
 执行结果里每一步都带 `kind`（`http` / `exec`）与 `failed` 标记；某一步失败时，错误的 `data.steps` 会带回**已完成步骤**，便于 agent 判断进度。
 
+### 输入与输出：由你定义，不靠巧合
+
+默认行为是"输入只有一个字符串类型、输出取最后一步 body"——这对 agent 不友好：它看到的是技术参数，拿到的也不一定是想要的东西。
+
+**输入**支持 `enum`、显式 `required` 和任意 JSON Schema 片段：
+
+```yaml
+inputs:
+  - name: mode
+    type: string
+    enum: ["fast", "slow"]          # 进 MCP inputSchema 的 enum
+    required: true                   # 不写时：有 default 就非必填
+  - name: note
+    type: string
+    schema: { maxLength: 20 }        # 原样并入 property
+```
+
+**输出**可以显式投影，返回的就是你声明的字段：
+
+```yaml
+outputs:
+  the_id: "$steps.create.response.body.id"
+  status: "$steps.check.exec.stdout"
+  note: "done"                       # 静态值也支持
+```
+
+不写 `outputs` 时保持历史行为（返回最后一步的 body）。写了之后，agent 拿到的就是这张表——不再需要自己去 `steps` 数组里翻。
+
+### 条件执行与重试
+
+```yaml
+steps:
+  - name: check
+    command: ["which", "vllm"]
+    allow_failure: true              # 失败不终止
+  - name: install
+    when: "$steps.check.exec.exit_code != 0"   # 只有"没装"才装
+    command: ["pip", "install", "vllm"]
+    retry:
+      attempts: 3
+      backoff_ms: 500                # 线性退避：第 n 次失败等 n*500ms
+```
+
+`when` 的文法**被刻意限制得很窄**：`<引用> <比较符> <字面量>`，比较符只有 `==` `!=` `>` `<` `>=` `<=`。
+
+- **不支持** `&&` / `||` / 括号 / 函数调用。条件复杂就该拆成独立步骤。
+- 顺序比较（`>` 等）只对数字成立；`"9" > "10"` 这种字符串比较会直接报错，不给你反直觉结果。
+- `when` 为假 → 该步骤被**跳过**；依赖它的步骤**也会跳过**（避免下游拿着不存在的引用去执行）。
+- 跳过的步骤仍出现在结果里，带 `skipped: true`；被跳过的步骤在 `outputs` 投影里会被**省略该字段**。
+
+`retry` 只重试"值得重试"的失败：
+
+| 失败类型 | 是否重试 |
+|---|---|
+| HTTP 5xx / 传输错误 | ✅ |
+| 进程非零退出码 | ✅ |
+| HTTP 4xx | ❌ 请求本身有问题，重试没有意义 |
+| 找不到 endpoint / 输入解析失败 | ❌ |
+
+`attempts` 含首次执行，范围 1..=10；退避是线性的，单次上限 60 秒。与 `allow_failure` 的关系是：**先重试到耗尽，再按 allow_failure 决定是否继续**。
+
 ### 生成期聚类（`--cluster`）
 
 `x emit --cluster` 会从 OpenAPI 里推断**有真实数据依赖**的多接口组合，产出 workflow 草稿：

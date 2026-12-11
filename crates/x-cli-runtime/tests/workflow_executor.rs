@@ -108,6 +108,47 @@ async fn spawn_echo_server() -> (String, tokio::task::JoinHandle<()>) {
     (url, _handle)
 }
 
+/// 依次返回给定 (状态码, body) 的 server；用完后重复最后一条。
+/// 用来测重试：先 500 再 200。
+async fn spawn_sequence_server(
+    responses: Vec<(u16, String)>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr: SocketAddr = listener.local_addr().expect("local_addr");
+    let url = format!("http://{}", addr);
+    let counter = Arc::new(AtomicUsize::new(0));
+
+    let handle = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = match listener.accept().await {
+                Ok(p) => p,
+                Err(_) => break,
+            };
+            let responses = responses.clone();
+            let counter = counter.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let i = counter
+                    .fetch_add(1, Ordering::SeqCst)
+                    .min(responses.len().saturating_sub(1));
+                let (status, body) = &responses[i];
+                let resp = format!(
+                    "HTTP/1.1 {} STATUS\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (url, handle)
+}
+
 /// 启动 serve + 发一个 JSON-RPC 请求 + 收响应
 async fn run_rpc(
     spec: Arc<ApiSpec>,
@@ -850,4 +891,192 @@ async fn exec_step_allow_failure_continues_and_keeps_failure_record() {
     assert_eq!(steps[0]["failed"], true, "失败记录必须保留: {v}");
     assert_eq!(steps[0]["exit_code"], 3, "应保留退出码: {v}");
     assert_eq!(steps[1]["failed"], false, "后续步骤应正常执行: {v}");
+}
+
+// ─────────────────── 同层执行顺序（回归）───────────────────
+
+#[tokio::test]
+async fn same_layer_steps_follow_array_order() {
+    // 回归：execution_order 曾排完序却从尾部 pop，导致同层步骤按数组倒序执行
+    let yaml = format!(
+        r#"
+name: order-demo
+steps:
+  - name: first
+    command: {}
+  - name: second
+    command: {}
+  - name: last
+    depends_on: [first, second]
+    command: {}
+"#,
+        yaml_seq(&echo_args(&["one"])),
+        yaml_seq(&echo_args(&["two"])),
+        yaml_seq(&echo_args(&["three"])),
+    );
+
+    let wf = workflow(&yaml);
+    let mut wfs = BTreeMap::new();
+    wfs.insert(wf.name.clone(), wf.clone());
+    let req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"workflow.run","params":{{"workflow":{:?},"inputs":{{}}}}}}"#,
+        wf.name
+    );
+    let resp = run_rpc(spec_with_base("http://127.0.0.1:1"), wfs, &req).await;
+    let v: serde_json::Value = serde_json::from_str(&resp[0]).expect("parse resp");
+
+    let steps = v["result"]["steps"]
+        .as_array()
+        .unwrap_or_else(|| panic!("响应里没有 steps: {v}"));
+    assert_eq!(steps[0]["name"], "first", "同层应按数组顺序: {v}");
+    assert_eq!(steps[1]["name"], "second", "同层应按数组顺序: {v}");
+    assert_eq!(steps[2]["name"], "last", "有依赖的应在最后: {v}");
+}
+
+// ─────────────────────── 条件执行（when）───────────────────────
+
+#[tokio::test]
+async fn when_false_skips_step_and_propagates_to_dependents() {
+    let (base, _handle) = spawn_local_server(r#"{"a":1}"#.to_string()).await;
+
+    let yaml = format!(
+        r#"
+name: skip-demo
+steps:
+  - name: h1
+    endpoint: echo__get__anything_path
+    inputs:
+      path_params:
+        path: "demo"
+  - name: skipped
+    when: "$steps.h1.response.body.a == 999"
+    command: {}
+  - name: downstream
+    depends_on: [skipped]
+    command: {}
+"#,
+        yaml_seq(&echo_args(&["should-not-run"])),
+        yaml_seq(&echo_args(&["should-not-run-either"])),
+    );
+
+    let wf = workflow(&yaml);
+    let mut wfs = BTreeMap::new();
+    wfs.insert(wf.name.clone(), wf.clone());
+    let req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"workflow.run","params":{{"workflow":{:?},"inputs":{{}}}}}}"#,
+        wf.name
+    );
+    let resp = run_rpc(spec_with_base(&base), wfs, &req).await;
+    let v: serde_json::Value = serde_json::from_str(&resp[0]).expect("parse resp");
+
+    let steps = v["result"]["steps"]
+        .as_array()
+        .unwrap_or_else(|| panic!("响应里没有 steps: {v}"));
+    assert_eq!(steps.len(), 3, "跳过的步骤也要出现在结果里: {v}");
+    assert_eq!(steps[1]["skipped"], true, "when 为假应跳过: {v}");
+    assert_eq!(steps[2]["skipped"], true, "依赖被跳过的步骤应传递跳过: {v}");
+    assert_eq!(steps[1]["stdout"], serde_json::Value::Null, "{v}");
+    // 跳过的步骤不算失败
+    assert_eq!(steps[1]["failed"], false, "{v}");
+}
+
+#[tokio::test]
+async fn when_true_runs_step() {
+    let (base, _handle) = spawn_local_server(r#"{"a":1}"#.to_string()).await;
+
+    let yaml = format!(
+        r#"
+name: when-true
+steps:
+  - name: h1
+    endpoint: echo__get__anything_path
+    inputs:
+      path_params:
+        path: "demo"
+  - name: ran
+    when: "$steps.h1.response.body.a == 1"
+    command: {}
+"#,
+        yaml_seq(&echo_args(&["ran"])),
+    );
+
+    let wf = workflow(&yaml);
+    let mut wfs = BTreeMap::new();
+    wfs.insert(wf.name.clone(), wf.clone());
+    let req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"workflow.run","params":{{"workflow":{:?},"inputs":{{}}}}}}"#,
+        wf.name
+    );
+    let resp = run_rpc(spec_with_base(&base), wfs, &req).await;
+    let v: serde_json::Value = serde_json::from_str(&resp[0]).expect("parse resp");
+
+    let steps = v["result"]["steps"].as_array().expect("steps");
+    assert_eq!(steps[1]["skipped"], false, "条件为真应执行: {v}");
+    assert!(
+        steps[1]["stdout"].as_str().unwrap_or("").contains("ran"),
+        "应真的执行了命令: {}",
+        steps[1]
+    );
+}
+
+// ─────────────────────── 重试（retry）───────────────────────
+
+const ONE_STEP_WITH_RETRY: &str = r#"
+name: retry-demo
+steps:
+  - name: h1
+    endpoint: echo__get__anything_path
+    inputs:
+      path_params:
+        path: "demo"
+    retry:
+      attempts: 3
+      backoff_ms: 0
+"#;
+
+#[tokio::test]
+async fn retry_succeeds_after_transient_5xx() {
+    let (base, _handle) = spawn_sequence_server(vec![
+        (500, r#"{"err":"boom"}"#.to_string()),
+        (200, r#"{"ok":true}"#.to_string()),
+    ])
+    .await;
+
+    let wf = workflow(ONE_STEP_WITH_RETRY);
+    let mut wfs = BTreeMap::new();
+    wfs.insert(wf.name.clone(), wf.clone());
+    let req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"workflow.run","params":{{"workflow":{:?},"inputs":{{}}}}}}"#,
+        wf.name
+    );
+    let resp = run_rpc(spec_with_base(&base), wfs, &req).await;
+    let v: serde_json::Value = serde_json::from_str(&resp[0]).expect("parse resp");
+
+    let steps = v["result"]["steps"]
+        .as_array()
+        .unwrap_or_else(|| panic!("应重试后成功: {v}"));
+    assert_eq!(steps[0]["status"], 200, "第二次应成功: {v}");
+    assert_eq!(steps[0]["attempts"], 2, "应记录实际尝试次数: {v}");
+    assert_eq!(steps[0]["failed"], false, "{v}");
+}
+
+#[tokio::test]
+async fn retry_does_not_retry_client_error_4xx() {
+    let (base, _handle) = spawn_sequence_server(vec![(400, r#"{"err":"bad"}"#.to_string())]).await;
+
+    let wf = workflow(ONE_STEP_WITH_RETRY);
+    let mut wfs = BTreeMap::new();
+    wfs.insert(wf.name.clone(), wf.clone());
+    let req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"workflow.run","params":{{"workflow":{:?},"inputs":{{}}}}}}"#,
+        wf.name
+    );
+    let resp = run_rpc(spec_with_base(&base), wfs, &req).await;
+    let v: serde_json::Value = serde_json::from_str(&resp[0]).expect("parse resp");
+
+    assert_eq!(v["error"]["code"], -32011, "4xx 应整体失败: {v}");
+    let steps = v["error"]["data"]["steps"]
+        .as_array()
+        .expect("error.data.steps");
+    assert_eq!(steps[0]["attempts"], 1, "4xx 不应重试: {v}");
 }

@@ -241,6 +241,73 @@ steps:
 - 需要 ssh / 远程执行时，就写成 `["ssh", "host", "..."]` 这样的数组；x-cli 不区分"本地/远程"，它只负责按数组执行。
 - **默认拒绝**：`x emit` 与 `x serve` 都必须显式加 `--allow-exec`，否则报错。这是有意为之：进程步骤能在运行 skill 的机器上执行任意命令。
 
+## 条件执行与重试
+
+复杂流程里经常需要"先检查再决定"和"失败重试"，这两件事都在 step 上声明。
+
+### `when`：条件执行
+
+```yaml
+steps:
+  - name: check
+    command: ["which", "vllm"]
+    allow_failure: true                 # 失败不终止，交给下一步判断
+  - name: install
+    when: "$steps.check.exec.exit_code != 0"
+    command: ["pip", "install", "vllm"]
+```
+
+文法**只有** `<引用> <比较符> <字面量>`：
+
+- 比较符：`==` `!=` `>` `<` `>=` `<=`
+- 引用：`$steps.<step>.<path>` 或 `$input.<name>`
+- 字面量：数字 / `true` / `false` / 带引号字符串 / 裸词（当字符串）
+
+**没有** `&&`、`||`、括号、函数调用。需要组合条件时，拆成两个步骤，用 `allow_failure` + 退出码表达。
+
+顺序比较（`>` 等）只对数字成立。后端常把数字放在字符串里，这里允许 `"5" > 3` 这种隐式转换；但 `"abc" > "abd"` 会直接报错，不会给你一个字符串比较结果。
+
+`when` 为假的步骤**跳过**，并且**依赖它的步骤也跳过**——否则下游会拿着不存在的引用去执行。跳过的步骤仍出现在结果里（`skipped: true`），被它供给的 `outputs` 字段会被省略。
+
+### `retry`：失败重试
+
+```yaml
+steps:
+  - name: call
+    endpoint: pet__get__pets
+    retry:
+      attempts: 3          # 总尝试次数，含首次，1..=10
+      backoff_ms: 500      # 线性退避：第 n 次失败等 n*500ms，单次上限 60s
+```
+
+只重试**值得重试**的失败：
+
+| 失败 | 重试 |
+|---|---|
+| HTTP 5xx / 连接错误 / 超时 | ✅ |
+| 进程非零退出码 | ✅ |
+| HTTP 4xx | ❌ |
+| endpoint 不存在 / 输入解析失败 | ❌ |
+
+与 `allow_failure` 的关系：先重试到耗尽，再按 `allow_failure` 决定是否继续往下走。
+
+### 输入输出：别让 agent 猜
+
+```yaml
+inputs:
+  - name: mode
+    type: string
+    enum: ["fast", "slow"]
+    required: true
+outputs:
+  the_id: "$steps.create.response.body.id"
+  installed: "$steps.check.exec.exit_code"
+```
+
+- `enum` / `required` / `schema` 都会进 MCP 的 `inputSchema`，agent 才知道该填什么；
+- 不写 `outputs` 时返回"最后一步 body"（历史行为，容易让 agent 猜错）；
+- 写了 `outputs` 就返回你声明的字段——**推荐总是写**，尤其多步流程。
+
 ## 失败行为
 
 - 某步失败（HTTP 4xx/5xx 或进程非零退出）→ **整个 workflow 立即失败**，后续 step 不跑

@@ -229,6 +229,8 @@ fn build_candidate(
         env: BTreeMap::new(),
         timeout_secs: None,
         allow_failure: false,
+        when: None,
+        retry: None,
         depends_on: Vec::new(),
         inputs: StepInputs {
             body,
@@ -256,6 +258,8 @@ fn build_candidate(
         env: BTreeMap::new(),
         timeout_secs: None,
         allow_failure: false,
+        when: None,
+        retry: None,
         depends_on: vec!["create".to_string()],
         inputs: read_inputs,
     };
