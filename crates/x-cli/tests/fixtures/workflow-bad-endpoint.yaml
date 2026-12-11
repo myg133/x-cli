@@ -1,0 +1,14 @@
+name: 引用不存在的 endpoint
+description: |
+  反向用例：step 引用了 OpenAPI 里没有的 endpoint id，
+  validate 应当拒绝并给出可用 endpoint 列表。
+inputs:
+  - name: petName
+    type: string
+    default: "fluffy"
+steps:
+  - name: create_pet
+    endpoint: nope__get__missing
+    inputs:
+      body:
+        name: "$input.petName"
