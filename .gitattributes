@@ -1,0 +1,23 @@
+# 行尾统一：仓库内容一律 LF，检出也用 LF（Windows 上同样如此）
+# 背景：AGENTS.md 与部分 meta-skill 文档曾出现 CRLF/LF 混合，
+# 导致任意编辑都会产生大量与内容无关的 diff。
+* text=auto eol=lf
+
+# 二进制文件不做任何行尾/文本转换
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.gz binary
+*.pdf binary
+
+# 大体积 OpenAPI fixture 明确标注为文本（便于 diff 与 review）
+*.json text
+*.yaml text
+*.yml text
