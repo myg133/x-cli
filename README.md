@@ -360,6 +360,40 @@ steps:
 
 `attempts` 含首次执行，范围 1..=10；退避是线性的，单次上限 60 秒。与 `allow_failure` 的关系是：**先重试到耗尽，再按 allow_failure 决定是否继续**。
 
+### 嵌套 workflow（复合调复合）
+
+一个 workflow 的步骤还可以**直接调用另一个 workflow**——把已验证的小能力组合成更大的原子能力，不必重抄步骤：
+
+```yaml
+name: 部署并验证
+steps:
+  - name: download
+    workflow: 下载模型
+    with:
+      model: "$input.model_id"
+  - name: serve
+    workflow: 启动服务
+    with:
+      path: "$steps.download.workflow.outputs.path"
+outputs:
+  port: "$steps.serve.workflow.outputs.port"
+```
+
+- `with` 是子 workflow 的输入映射，值支持 `$input.x` / `$steps.<n>.…`
+- 子 workflow 的输出用 `$steps.<n>.workflow.outputs.<field>` 引用
+- 嵌套步骤的结果里带 `nested` 字段，包含子 workflow 的完整步骤明细（失败时也能看到走到哪一步）
+
+约束（在 `validate_workflows` 里校验，emit 与 serve 启动时都会跑）：
+
+| 约束 | 行为 |
+|---|---|
+| 引用的 workflow 不存在 | 拒绝 |
+| 嵌套成环（A→B→A） | 拒绝，报错里打印环路径 |
+| 嵌套超过 8 层 | 拒绝 |
+| 嵌套步骤写 `inputs` | 拒绝（输入请写在 `with`）|
+
+嵌套步骤失败**不**自动重试：子 workflow 内部可能已经有自己的 retry，父层再套一层只会放大重试次数。
+
 ### 生成期聚类（`--cluster`）
 
 `x emit --cluster` 会从 OpenAPI 里推断**有真实数据依赖**的多接口组合，产出 workflow 草稿：

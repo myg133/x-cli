@@ -231,6 +231,8 @@ fn build_candidate(
         allow_failure: false,
         when: None,
         retry: None,
+        workflow: None,
+        with: BTreeMap::new(),
         depends_on: Vec::new(),
         inputs: StepInputs {
             body,
@@ -260,6 +262,8 @@ fn build_candidate(
         allow_failure: false,
         when: None,
         retry: None,
+        workflow: None,
+        with: BTreeMap::new(),
         depends_on: vec!["create".to_string()],
         inputs: read_inputs,
     };

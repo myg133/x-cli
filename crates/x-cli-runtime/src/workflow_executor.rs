@@ -49,170 +49,197 @@ impl WorkflowExecutor {
 
     /// 执行一个 workflow
     pub async fn run(&self, name: &str, inputs: Value) -> Result<WorkflowRunResult, RpcError> {
-        let workflow = self
-            .workflows
-            .get(name)
-            .ok_or_else(|| RpcError {
-                code: error_code::WORKFLOW_NOT_FOUND,
-                message: format!("workflow not found: {name}"),
-                data: None,
-            })?
-            .clone();
+        self.run_inner(name, inputs, 0).await
+    }
 
-        // 校验外部 inputs
-        let input_obj = inputs.as_object().cloned().unwrap_or_default();
-
-        // 决定执行顺序：默认数组顺序；任何 step 有 depends_on 走拓扑序
-        let order = execution_order(&workflow)?;
-
-        let mut step_outputs: HashMap<String, Value> = HashMap::new();
-        let mut results: Vec<WorkflowStepResult> = Vec::new();
-        // 被跳过的步骤集合：用于"传递跳过"与 outputs 投影
-        let mut skipped: BTreeSet<String> = BTreeSet::new();
-        // 没有 depends_on 时，依赖是"数组里的前一步"
-        let any_depends = workflow.steps.iter().any(|s| !s.depends_on.is_empty());
-        let mut prev: Option<String> = None;
-
-        for step in order {
-            // 1) 依赖被跳过 → 本步也跳过，避免下游拿着不存在的引用去执行
-            let deps: Vec<&str> = if any_depends {
-                step.depends_on.iter().map(String::as_str).collect()
-            } else {
-                prev.as_deref().into_iter().collect()
-            };
-            if let Some(dep) = deps.iter().find(|d| skipped.contains(**d)) {
-                let reason = format!("依赖的步骤 `{dep}` 被跳过");
-                results.push(skipped_result(step, &reason));
-                skipped.insert(step.name.clone());
-                prev = Some(step.name.clone());
-                continue;
-            }
-
-            // 2) when 条件为假 → 跳过
-            if let Some(raw) = &step.when {
-                match eval_condition(raw, &input_obj, &step_outputs) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        let reason = format!("when `{raw}` 为假");
-                        results.push(skipped_result(step, &reason));
-                        skipped.insert(step.name.clone());
-                        prev = Some(step.name.clone());
-                        continue;
-                    }
-                    Err(e) => {
-                        return Err(RpcError {
-                            code: error_code::WORKFLOW_INPUT_INVALID,
-                            message: format!("step `{}` 的 when 求值失败：{e}", step.name),
-                            data: None,
-                        })
-                    }
-                }
-            }
-
-            // 3) 执行（含重试）
-            let max_attempts = step.retry.as_ref().map(|r| r.attempts.max(1)).unwrap_or(1);
-            let mut attempts: u32 = 0;
-            let mut outcome = loop {
-                attempts += 1;
-                let o = self.run_step(step, &input_obj, &step_outputs).await;
-                let should_retry = o.error.is_some() && o.retriable && attempts < max_attempts;
-                if !should_retry {
-                    break o;
-                }
-
-                let backoff = step
-                    .retry
-                    .as_ref()
-                    .map(|r| r.backoff_ms.saturating_mul(u64::from(attempts)))
-                    .unwrap_or(0)
-                    .min(60_000);
-                warn!(
-                    step = %step.name,
-                    attempt = attempts,
-                    backoff_ms = backoff,
-                    "workflow step failed, retrying"
-                );
-                if backoff > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
-                }
-            };
-            outcome.result.attempts = attempts;
-            prev = Some(step.name.clone());
-
-            // 无论成败都先保留结果与输出信封：agent 需要看到已经完成的步骤
-            results.push(outcome.result);
-            if let Some(envelope) = outcome.envelope {
-                step_outputs.insert(step.name.clone(), envelope);
-            }
-
-            if let Some(err) = outcome.error {
-                if step.allow_failure {
-                    // 声明了 allow_failure：记录失败但继续，下游可用
-                    // $steps.<name>.exec.exit_code 自行判断
-                    warn!(step = %step.name, error = %err, "workflow step failed (allow_failure=true)");
-                    continue;
-                }
-                // 错误数据保持向后兼容：HTTP 失败仍带 status / body，
-                // 再追加 steps（已完成步骤明细），方便 agent 判断进度
-                let mut data = serde_json::Map::new();
-                data.insert("step".to_string(), Value::String(step.name.clone()));
-                if let Some(last) = results.last() {
-                    if last.kind == "http" {
-                        data.insert("status".to_string(), Value::from(last.status));
-                        data.insert("body".to_string(), last.body.clone());
-                    }
-                }
-                data.insert("steps".to_string(), serde_json::json!(results));
-
+    /// 内部执行入口。`depth` 用于限制嵌套调用层数。
+    ///
+    /// 嵌套调用是递归的，所以这里返回装箱后的 future——`async fn` 直接递归会让
+    /// 编译器无法确定 future 类型（E0733）。
+    fn run_inner<'a>(
+        &'a self,
+        name: &'a str,
+        inputs: Value,
+        depth: usize,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<WorkflowRunResult, RpcError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            if depth > x_cli_core::workflow::MAX_NESTING {
                 return Err(RpcError {
-                    code: outcome
-                        .error_code
-                        .unwrap_or(error_code::WORKFLOW_STEP_FAILED),
-                    message: format!("step `{}`: {err}", step.name),
-                    data: Some(Value::Object(data)),
+                    code: error_code::WORKFLOW_STEP_FAILED,
+                    message: format!(
+                        "workflow 嵌套超过 {} 层（`{name}`）",
+                        x_cli_core::workflow::MAX_NESTING
+                    ),
+                    data: None,
                 });
             }
-        }
+            let workflow = self
+                .workflows
+                .get(name)
+                .ok_or_else(|| RpcError {
+                    code: error_code::WORKFLOW_NOT_FOUND,
+                    message: format!("workflow not found: {name}"),
+                    data: None,
+                })?
+                .clone();
 
-        // 有显式 outputs 投影时按投影返回；否则沿用历史行为（最后一步 body/json）
-        let outputs = if workflow.outputs.is_empty() {
-            results.last().and_then(|r| {
-                if r.body.is_null() {
-                    None
+            // 校验外部 inputs
+            let input_obj = inputs.as_object().cloned().unwrap_or_default();
+
+            // 决定执行顺序：默认数组顺序；任何 step 有 depends_on 走拓扑序
+            let order = execution_order(&workflow)?;
+
+            let mut step_outputs: HashMap<String, Value> = HashMap::new();
+            let mut results: Vec<WorkflowStepResult> = Vec::new();
+            // 被跳过的步骤集合：用于"传递跳过"与 outputs 投影
+            let mut skipped: BTreeSet<String> = BTreeSet::new();
+            // 没有 depends_on 时，依赖是"数组里的前一步"
+            let any_depends = workflow.steps.iter().any(|s| !s.depends_on.is_empty());
+            let mut prev: Option<String> = None;
+
+            for step in order {
+                // 1) 依赖被跳过 → 本步也跳过，避免下游拿着不存在的引用去执行
+                let deps: Vec<&str> = if any_depends {
+                    step.depends_on.iter().map(String::as_str).collect()
                 } else {
-                    Some(r.body.clone())
+                    prev.as_deref().into_iter().collect()
+                };
+                if let Some(dep) = deps.iter().find(|d| skipped.contains(**d)) {
+                    let reason = format!("依赖的步骤 `{dep}` 被跳过");
+                    results.push(skipped_result(step, &reason));
+                    skipped.insert(step.name.clone());
+                    prev = Some(step.name.clone());
+                    continue;
                 }
-            })
-        } else {
-            let mut projected = serde_json::Map::new();
-            for (key, raw) in &workflow.outputs {
-                match resolve_value(raw, &input_obj, &step_outputs) {
-                    Ok(value) => {
-                        projected.insert(key.clone(), value);
-                    }
-                    Err(e) => {
-                        // 来源步骤被跳过时省略该字段：宁可少给一个键，
-                        // 也不返回半真半假的值让 agent 误判
-                        if let InputRef::StepOutput { step, .. } = InputRef::parse(raw) {
-                            if skipped.contains(&step) {
-                                continue;
-                            }
+
+                // 2) when 条件为假 → 跳过
+                if let Some(raw) = &step.when {
+                    match eval_condition(raw, &input_obj, &step_outputs) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            let reason = format!("when `{raw}` 为假");
+                            results.push(skipped_result(step, &reason));
+                            skipped.insert(step.name.clone());
+                            prev = Some(step.name.clone());
+                            continue;
                         }
-                        return Err(RpcError {
-                            code: error_code::WORKFLOW_INPUT_INVALID,
-                            message: format!("output `{key}`: {e}"),
-                            data: None,
-                        });
+                        Err(e) => {
+                            return Err(RpcError {
+                                code: error_code::WORKFLOW_INPUT_INVALID,
+                                message: format!("step `{}` 的 when 求值失败：{e}", step.name),
+                                data: None,
+                            })
+                        }
                     }
+                }
+
+                // 3) 执行（含重试）
+                let max_attempts = step.retry.as_ref().map(|r| r.attempts.max(1)).unwrap_or(1);
+                let mut attempts: u32 = 0;
+                let mut outcome = loop {
+                    attempts += 1;
+                    let o = self.run_step(step, &input_obj, &step_outputs, depth).await;
+                    let should_retry = o.error.is_some() && o.retriable && attempts < max_attempts;
+                    if !should_retry {
+                        break o;
+                    }
+
+                    let backoff = step
+                        .retry
+                        .as_ref()
+                        .map(|r| r.backoff_ms.saturating_mul(u64::from(attempts)))
+                        .unwrap_or(0)
+                        .min(60_000);
+                    warn!(
+                        step = %step.name,
+                        attempt = attempts,
+                        backoff_ms = backoff,
+                        "workflow step failed, retrying"
+                    );
+                    if backoff > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
+                    }
+                };
+                outcome.result.attempts = attempts;
+                prev = Some(step.name.clone());
+
+                // 无论成败都先保留结果与输出信封：agent 需要看到已经完成的步骤
+                results.push(outcome.result);
+                if let Some(envelope) = outcome.envelope {
+                    step_outputs.insert(step.name.clone(), envelope);
+                }
+
+                if let Some(err) = outcome.error {
+                    if step.allow_failure {
+                        // 声明了 allow_failure：记录失败但继续，下游可用
+                        // $steps.<name>.exec.exit_code 自行判断
+                        warn!(step = %step.name, error = %err, "workflow step failed (allow_failure=true)");
+                        continue;
+                    }
+                    // 错误数据保持向后兼容：HTTP 失败仍带 status / body，
+                    // 再追加 steps（已完成步骤明细），方便 agent 判断进度
+                    let mut data = serde_json::Map::new();
+                    data.insert("step".to_string(), Value::String(step.name.clone()));
+                    if let Some(last) = results.last() {
+                        if last.kind == "http" {
+                            data.insert("status".to_string(), Value::from(last.status));
+                            data.insert("body".to_string(), last.body.clone());
+                        }
+                    }
+                    data.insert("steps".to_string(), serde_json::json!(results));
+
+                    return Err(RpcError {
+                        code: outcome
+                            .error_code
+                            .unwrap_or(error_code::WORKFLOW_STEP_FAILED),
+                        message: format!("step `{}`: {err}", step.name),
+                        data: Some(Value::Object(data)),
+                    });
                 }
             }
-            Some(Value::Object(projected))
-        };
 
-        Ok(WorkflowRunResult {
-            status: "ok".to_string(),
-            steps: results,
-            outputs,
+            // 有显式 outputs 投影时按投影返回；否则沿用历史行为（最后一步 body/json）
+            let outputs = if workflow.outputs.is_empty() {
+                results.last().and_then(|r| {
+                    if r.body.is_null() {
+                        None
+                    } else {
+                        Some(r.body.clone())
+                    }
+                })
+            } else {
+                let mut projected = serde_json::Map::new();
+                for (key, raw) in &workflow.outputs {
+                    match resolve_value(raw, &input_obj, &step_outputs) {
+                        Ok(value) => {
+                            projected.insert(key.clone(), value);
+                        }
+                        Err(e) => {
+                            // 来源步骤被跳过时省略该字段：宁可少给一个键，
+                            // 也不返回半真半假的值让 agent 误判
+                            if let InputRef::StepOutput { step, .. } = InputRef::parse(raw) {
+                                if skipped.contains(&step) {
+                                    continue;
+                                }
+                            }
+                            return Err(RpcError {
+                                code: error_code::WORKFLOW_INPUT_INVALID,
+                                message: format!("output `{key}`: {e}"),
+                                data: None,
+                            });
+                        }
+                    }
+                }
+                Some(Value::Object(projected))
+            };
+
+            Ok(WorkflowRunResult {
+                status: "ok".to_string(),
+                steps: results,
+                outputs,
+            })
         })
     }
 
@@ -222,18 +249,115 @@ impl WorkflowExecutor {
         step: &WorkflowStep,
         input_obj: &Map<String, Value>,
         step_outputs: &HashMap<String, Value>,
+        depth: usize,
     ) -> StepOutcome {
-        match (&step.endpoint, &step.command) {
-            (Some(endpoint), None) => {
+        match (&step.endpoint, &step.command, &step.workflow) {
+            (Some(endpoint), _, _) => {
                 self.run_http_step(step, endpoint, input_obj, step_outputs)
                     .await
             }
-            (None, Some(command)) => run_exec_step(step, command, input_obj, step_outputs).await,
-            // 二选一已由 x_cli_core::workflow::validate 保证，这里兜底返回而不是 panic
+            (_, Some(command), _) => run_exec_step(step, command, input_obj, step_outputs).await,
+            (_, _, Some(target)) => {
+                self.run_nested_step(step, target, input_obj, step_outputs, depth)
+                    .await
+            }
+            // 三选一已由 x_cli_core::workflow::validate 保证，这里兜底返回而不是 panic
             _ => StepOutcome::failed(
                 step,
-                "step 必须且只能设置 endpoint 或 command 之一".to_string(),
+                "step 必须且只能设置 endpoint / command / workflow 之一".to_string(),
             ),
+        }
+    }
+
+    /// 执行一个嵌套 workflow 步骤
+    async fn run_nested_step(
+        &self,
+        step: &WorkflowStep,
+        target: &str,
+        input_obj: &Map<String, Value>,
+        step_outputs: &HashMap<String, Value>,
+        depth: usize,
+    ) -> StepOutcome {
+        // with: 子 workflow 的输入映射
+        let mut child_inputs = Map::new();
+        for (key, raw) in &step.with {
+            match resolve_value(raw, input_obj, step_outputs) {
+                Ok(v) => {
+                    child_inputs.insert(key.clone(), v);
+                }
+                Err(e) => {
+                    return StepOutcome::failed_with_code(
+                        step,
+                        format!("with.{key}: {e}"),
+                        error_code::WORKFLOW_INPUT_INVALID,
+                    )
+                }
+            }
+        }
+
+        let child = self
+            .run_inner(target, Value::Object(child_inputs), depth + 1)
+            .await;
+
+        match child {
+            Ok(result) => {
+                let outputs = result.outputs.clone().unwrap_or(Value::Null);
+                let envelope = serde_json::json!({
+                    "workflow": {
+                        "status": result.status,
+                        "outputs": outputs,
+                        "steps": result.steps,
+                    }
+                });
+                StepOutcome {
+                    result: WorkflowStepResult {
+                        name: step.name.clone(),
+                        kind: "workflow".to_string(),
+                        endpoint: None,
+                        status: 0,
+                        body: outputs,
+                        exit_code: None,
+                        stdout: None,
+                        stderr: None,
+                        failed: false,
+                        skipped: false,
+                        attempts: 1,
+                        nested: Some(result.steps),
+                    },
+                    envelope: Some(envelope),
+                    error: None,
+                    error_code: None,
+                    retriable: false,
+                }
+            }
+            Err(err) => {
+                // 把子 workflow 的步骤明细带出来，否则父层只能看到一句错误
+                let nested: Option<Vec<WorkflowStepResult>> = err
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("steps"))
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                StepOutcome {
+                    result: WorkflowStepResult {
+                        name: step.name.clone(),
+                        kind: "workflow".to_string(),
+                        endpoint: None,
+                        status: 0,
+                        body: Value::Null,
+                        exit_code: None,
+                        stdout: None,
+                        stderr: None,
+                        failed: true,
+                        skipped: false,
+                        attempts: 1,
+                        nested,
+                    },
+                    envelope: None,
+                    error: Some(format!("子 workflow `{target}` 失败：{}", err.message)),
+                    error_code: Some(err.code),
+                    retriable: false,
+                }
+            }
         }
     }
 
@@ -303,6 +427,7 @@ impl WorkflowExecutor {
             failed,
             skipped: false,
             attempts: 0,
+            nested: None,
         };
 
         StepOutcome {
@@ -391,6 +516,7 @@ impl StepOutcome {
                 failed: true,
                 skipped: false,
                 attempts: 0,
+                nested: None,
             },
             envelope: None,
             error: Some(message),
@@ -415,6 +541,7 @@ fn skipped_result(step: &WorkflowStep, reason: &str) -> WorkflowStepResult {
         failed: false,
         skipped: true,
         attempts: 0,
+        nested: None,
     }
 }
 
@@ -523,6 +650,7 @@ async fn run_exec_step(
         failed: !ok,
         skipped: false,
         attempts: 0,
+        nested: None,
     };
 
     StepOutcome {

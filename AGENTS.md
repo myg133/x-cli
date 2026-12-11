@@ -225,6 +225,7 @@ job 构成：
 - **跳过要传递**：依赖被跳过步骤的步骤也必须跳过（`workflow_executor.rs` 里的 `skipped` 集合）。不传递会让下游拿着不存在的引用去执行。
 - `retry` 只重试可重试失败（5xx / 传输错误 / 非零退出码）；**4xx 不重试**。`attempts` 含首次，范围 1..=10。
 - 同层步骤按**数组顺序**执行：`execution_order` 排完序后必须从最小索引取，别改成反向（曾是 bug，已修）。
+- **嵌套 workflow**：步骤的第三种动作是 `workflow: <名字>`，输入用 `with` 映射，输出走 `$steps.<n>.workflow.outputs.<field>`。跨 workflow 的存在性/环/深度由 `workflow::validate_workflows` 校验，**必须在拿到全部 workflow 之后调用**（`emit` 与 `serve` 启动时各一次）。执行器里 `run_inner` 返回装箱 future，因为嵌套是递归的（`async fn` 直接递归会 E0733）。
 
 ### 生成期聚类（`x-cli-core/src/cluster.rs`）
 

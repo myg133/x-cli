@@ -266,6 +266,9 @@ async fn cmd_emit(
         parsed_workflows.push(wf);
     }
 
+    // 跨 workflow 校验：嵌套引用的存在性、环、深度
+    x_cli_core::validate_workflows(&parsed_workflows).context("validate workflow nesting")?;
+
     // 进程步骤能让 skill 执行本机命令，属于高危能力：默认拒绝，需显式 opt-in
     if !allow_exec {
         if let Some(name) = parsed_workflows
@@ -368,6 +371,11 @@ async fn cmd_serve(
 
     // 加载 workflows/ 下的所有 .yaml
     let workflows = load_workflows(&skill).context("load workflows")?;
+    // 跨 workflow 校验：嵌套引用必须存在且不成环，否则启动后调用时才炸
+    {
+        let list: Vec<_> = workflows.values().map(|w| (**w).clone()).collect();
+        x_cli_core::validate_workflows(&list).context("validate workflow nesting")?;
+    }
     if !workflows.is_empty() {
         println!("✓ 加载 {} 个工作流", workflows.len());
     }

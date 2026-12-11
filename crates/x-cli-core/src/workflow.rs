@@ -34,22 +34,33 @@ fn validate(w: &Workflow) -> Result<()> {
             )));
         }
     }
-    // 校验步骤动作：HTTP（endpoint）与进程（command）二选一
+    // 校验步骤动作：endpoint（HTTP）/ command（进程）/ workflow（嵌套）三选一
     for step in &w.steps {
-        match (&step.endpoint, &step.command) {
-            (Some(_), Some(_)) => {
-                return Err(Error::InvalidIr(format!(
-                    "step `{}` 不能同时设置 endpoint 与 command",
-                    step.name
-                )))
-            }
-            (None, None) => {
-                return Err(Error::InvalidIr(format!(
-                    "step `{}` 必须设置 endpoint（HTTP）或 command（本地进程）之一",
-                    step.name
-                )))
-            }
-            _ => {}
+        let actions = [
+            step.endpoint.is_some(),
+            step.command.is_some(),
+            step.workflow.is_some(),
+        ]
+        .into_iter()
+        .filter(|present| *present)
+        .count();
+        if actions != 1 {
+            return Err(Error::InvalidIr(format!(
+                "step `{}` 必须且只能设置 endpoint（HTTP）/ command（本地进程）/ workflow（嵌套调用）之一",
+                step.name
+            )));
+        }
+        if !step.with.is_empty() && step.workflow.is_none() {
+            return Err(Error::InvalidIr(format!(
+                "step `{}` 的 with 只能用于嵌套 workflow 步骤",
+                step.name
+            )));
+        }
+        if step.workflow.is_some() && step.inputs.has_any() {
+            return Err(Error::InvalidIr(format!(
+                "step `{}` 是嵌套调用，输入请写在 with 里（inputs 只给 HTTP 步骤用）",
+                step.name
+            )));
         }
 
         if let Some(cmd) = &step.command {
@@ -182,6 +193,83 @@ fn check_ref_value(
             )));
         }
     }
+    Ok(())
+}
+
+/// 允许的最大嵌套深度
+pub const MAX_NESTING: usize = 8;
+
+/// 校验一组 workflow 之间的嵌套关系
+///
+/// - 每个 `workflow:` 步骤引用的名字必须存在
+/// - 嵌套不得成环（A→B→A）
+/// - 嵌套深度不超过 [`MAX_NESTING`]
+///
+/// 单条 workflow 的自身校验仍由 [`parse_workflow_str`] / [`validate_with_spec`] 负责；
+/// 这个函数只处理"跨 workflow"的约束，因此必须在拿到全部 workflow 之后调用。
+pub fn validate_workflows(workflows: &[Workflow]) -> Result<()> {
+    use std::collections::BTreeMap;
+
+    let index: BTreeMap<&str, &Workflow> = workflows.iter().map(|w| (w.name.as_str(), w)).collect();
+
+    // 1) 引用的 workflow 必须存在
+    for wf in workflows {
+        for step in &wf.steps {
+            let Some(target) = &step.workflow else {
+                continue;
+            };
+            if !index.contains_key(target.as_str()) {
+                return Err(Error::InvalidIr(format!(
+                    "workflow `{}` 的 step `{}` 引用了不存在的 workflow `{target}`",
+                    wf.name, step.name
+                )));
+            }
+        }
+    }
+
+    // 2) 环 + 深度
+    let mut done: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for wf in workflows {
+        let mut stack: Vec<&str> = Vec::new();
+        visit_nesting(wf.name.as_str(), &index, &mut stack, &mut done)?;
+    }
+    Ok(())
+}
+
+fn visit_nesting<'a>(
+    name: &'a str,
+    index: &std::collections::BTreeMap<&'a str, &'a Workflow>,
+    stack: &mut Vec<&'a str>,
+    done: &mut std::collections::HashSet<&'a str>,
+) -> Result<()> {
+    if done.contains(name) {
+        return Ok(());
+    }
+    if stack.contains(&name) {
+        let mut cycle: Vec<&str> = stack.clone();
+        cycle.push(name);
+        return Err(Error::InvalidIr(format!(
+            "workflow 嵌套成环：{}",
+            cycle.join(" → ")
+        )));
+    }
+    if stack.len() >= MAX_NESTING {
+        return Err(Error::InvalidIr(format!(
+            "workflow 嵌套深度超过 {MAX_NESTING} 层：{} → {name}",
+            stack.join(" → ")
+        )));
+    }
+
+    stack.push(name);
+    if let Some(wf) = index.get(name) {
+        for step in &wf.steps {
+            if let Some(target) = &step.workflow {
+                visit_nesting(target, index, stack, done)?;
+            }
+        }
+    }
+    stack.pop();
+    done.insert(name);
     Ok(())
 }
 

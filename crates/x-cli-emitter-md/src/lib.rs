@@ -978,15 +978,15 @@ fn render_workflow(wf: &Workflow, spec: &ApiSpec) -> String {
         if let Some(desc) = &step.description {
             s.push_str(&format!("> {desc}\n\n"));
         }
-        match (&step.endpoint, &step.command) {
-            (Some(endpoint), _) => {
+        match (&step.endpoint, &step.command, &step.workflow) {
+            (Some(endpoint), _, _) => {
                 s.push_str(&format!(
                     "- endpoint: [`{}`](../endpoints/{}.md)\n",
                     endpoint,
                     url_encode_path(&sanitize_filename(endpoint))
                 ));
             }
-            (None, Some(command)) => {
+            (_, Some(command), _) => {
                 s.push_str(&format!("- command: `{}`\n", command.join(" ")));
                 if let Some(cwd) = &step.cwd {
                     s.push_str(&format!("- cwd: `{cwd}`\n"));
@@ -995,7 +995,18 @@ fn render_workflow(wf: &Workflow, spec: &ApiSpec) -> String {
                     s.push_str(&format!("- timeout: {secs}s\n"));
                 }
             }
-            (None, None) => {}
+            (_, _, Some(inner)) => {
+                s.push_str(&format!("- 嵌套 workflow: [`{inner}`](./{inner}.md)\n"));
+                if !step.with.is_empty() {
+                    let pairs: Vec<String> = step
+                        .with
+                        .iter()
+                        .map(|(k, v)| format!("`{k}` ← `{v}`"))
+                        .collect();
+                    s.push_str(&format!("- 输入映射: {}\n", pairs.join("，")));
+                }
+            }
+            _ => {}
         }
         if step.allow_failure {
             s.push_str("- allow_failure: true（失败不终止，后续步骤自行判断 exit_code）\n");

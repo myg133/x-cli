@@ -933,6 +933,111 @@ steps:
     assert_eq!(steps[2]["name"], "last", "有依赖的应在最后: {v}");
 }
 
+// ───────────────────── 嵌套 workflow ─────────────────────
+
+const CHILD_WF: &str = r#"
+name: child-wf
+inputs:
+  - name: msg
+    type: string
+steps:
+  - name: say
+    command: ["echo", "$input.msg"]
+outputs:
+  spoken: "$steps.say.exec.stdout"
+"#;
+
+#[tokio::test]
+async fn nested_workflow_runs_and_exposes_child_outputs() {
+    let parent = workflow(
+        r#"
+name: parent-wf
+steps:
+  - name: call
+    workflow: child-wf
+    with:
+      msg: "hi"
+outputs:
+  got: "$steps.call.workflow.outputs.spoken"
+"#,
+    );
+
+    let mut wfs = BTreeMap::new();
+    let child = workflow(CHILD_WF);
+    wfs.insert(child.name.clone(), child);
+    wfs.insert(parent.name.clone(), parent.clone());
+
+    let req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"workflow.run","params":{{"workflow":{:?},"inputs":{{}}}}}}"#,
+        parent.name
+    );
+    let resp = run_rpc(spec_with_base("http://127.0.0.1:1"), wfs, &req).await;
+    let v: serde_json::Value = serde_json::from_str(&resp[0]).expect("parse resp");
+
+    let steps = v["result"]["steps"]
+        .as_array()
+        .unwrap_or_else(|| panic!("响应里没有 steps: {v}"));
+    assert_eq!(steps[0]["kind"], "workflow", "应是嵌套步骤: {v}");
+    assert!(
+        steps[0]["nested"].as_array().is_some(),
+        "应带回子 workflow 的步骤明细: {}",
+        steps[0]
+    );
+    // 父层投影能读到子层的 outputs
+    let got = v["result"]["outputs"]["got"]
+        .as_str()
+        .unwrap_or_else(|| panic!("outputs.got 缺失: {v}"));
+    assert!(got.contains("hi"), "应拿到子 workflow 的输出: {got}");
+}
+
+#[tokio::test]
+async fn nested_workflow_failure_surfaces_child_steps() {
+    // 子 workflow 引用不存在的 endpoint → 运行时失败
+    let child = workflow(
+        r#"
+name: broken-child
+steps:
+  - name: bad
+    endpoint: ghost__get__nope
+"#,
+    );
+    let parent = workflow(
+        r#"
+name: parent-broken
+steps:
+  - name: call
+    workflow: broken-child
+"#,
+    );
+
+    let mut wfs = BTreeMap::new();
+    wfs.insert(child.name.clone(), child);
+    wfs.insert(parent.name.clone(), parent.clone());
+
+    let req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"workflow.run","params":{{"workflow":{:?},"inputs":{{}}}}}}"#,
+        parent.name
+    );
+    let resp = run_rpc(spec_with_base("http://127.0.0.1:1"), wfs, &req).await;
+    let v: serde_json::Value = serde_json::from_str(&resp[0]).expect("parse resp");
+
+    let err = v.get("error").unwrap_or_else(|| panic!("应当失败: {v}"));
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("子 workflow"),
+        "错误信息应指明是子 workflow 失败: {v}"
+    );
+    let steps = err["data"]["steps"]
+        .as_array()
+        .unwrap_or_else(|| panic!("应带回父层步骤: {v}"));
+    assert!(
+        steps[0]["nested"].as_array().is_some(),
+        "父层失败步骤里应能看到子层明细: {v}"
+    );
+}
+
 // ─────────────────────── 条件执行（when）───────────────────────
 
 #[tokio::test]

@@ -517,6 +517,8 @@ fn auto_generate_workflow(endpoint: &Endpoint) -> Workflow {
         allow_failure: false,
         when: None,
         retry: None,
+        workflow: None,
+        with: BTreeMap::new(),
         depends_on: vec![],
         inputs: StepInputs {
             path_params,

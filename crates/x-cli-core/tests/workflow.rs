@@ -1,6 +1,6 @@
 //! workflow.yaml 解析的回归测试
 
-use x_cli_core::{parse_workflow_str, InputRef, StepInputs, Workflow};
+use x_cli_core::{parse_workflow_str, validate_workflows, InputRef, StepInputs, Workflow};
 
 const SIMPLE: &str = r#"
 name: 简单两步工作流
@@ -228,7 +228,7 @@ steps:
 "#;
     let err = parse_workflow_str(yaml).expect_err("不允许同时设置 endpoint 与 command");
     let msg = err.to_string();
-    assert!(msg.contains("不能同时设置"), "got: {msg}");
+    assert!(msg.contains("必须且只能设置"), "got: {msg}");
 }
 
 #[test]
@@ -243,7 +243,7 @@ steps:
 "#;
     let err = parse_workflow_str(yaml).expect_err("必须设置 endpoint 或 command");
     let msg = err.to_string();
-    assert!(msg.contains("必须设置"), "got: {msg}");
+    assert!(msg.contains("必须且只能设置"), "got: {msg}");
 }
 
 #[test]
@@ -374,4 +374,127 @@ outputs:
     let err = parse_workflow_str(yaml).expect_err("outputs 引用未知步骤应被拒绝");
     let msg = err.to_string();
     assert!(msg.contains("引用了未定义的步骤"), "got: {msg}");
+}
+
+// ───────────────────── 嵌套 workflow ─────────────────────
+
+fn wf(yaml: &str) -> Workflow {
+    parse_workflow_str(yaml).expect("parse workflow")
+}
+
+#[test]
+fn nested_step_parses_with_input_mapping() {
+    let w = wf(r#"
+name: parent
+steps:
+  - name: call
+    workflow: child
+    with:
+      msg: "$input.hello"
+"#);
+    let step = &w.steps[0];
+    assert_eq!(step.kind(), "workflow");
+    assert_eq!(step.workflow.as_deref(), Some("child"));
+    assert_eq!(
+        step.with.get("msg").map(String::as_str),
+        Some("$input.hello")
+    );
+}
+
+#[test]
+fn nested_step_rejects_http_inputs() {
+    let err = parse_workflow_str(
+        r#"
+name: bad
+steps:
+  - name: call
+    workflow: child
+    inputs:
+      body:
+        a: "b"
+"#,
+    )
+    .expect_err("嵌套步骤不支持 inputs");
+    assert!(err.to_string().contains("with"), "got: {err}");
+}
+
+#[test]
+fn with_on_non_workflow_step_is_rejected() {
+    let err = parse_workflow_str(
+        r#"
+name: bad-with
+steps:
+  - name: a
+    endpoint: x__get__x
+    with:
+      k: "v"
+"#,
+    )
+    .expect_err("with 只用于嵌套步骤");
+    assert!(err.to_string().contains("with"), "got: {err}");
+}
+
+#[test]
+fn validate_workflows_rejects_unknown_target() {
+    let parent = wf(r#"
+name: parent
+steps:
+  - name: call
+    workflow: missing-child
+"#);
+    let err = validate_workflows(&[parent]).expect_err("引用不存在的 workflow 应被拒绝");
+    assert!(err.to_string().contains("不存在的 workflow"), "got: {err}");
+}
+
+#[test]
+fn validate_workflows_rejects_cycle() {
+    let a = wf(r#"
+name: a
+steps:
+  - name: to_b
+    workflow: b
+"#);
+    let b = wf(r#"
+name: b
+steps:
+  - name: to_a
+    workflow: a
+"#);
+    let err = validate_workflows(&[a, b]).expect_err("成环应被拒绝");
+    assert!(err.to_string().contains("成环"), "got: {err}");
+}
+
+#[test]
+fn validate_workflows_rejects_too_deep_nesting() {
+    let mut list: Vec<Workflow> = Vec::new();
+    for i in 0..10 {
+        let yaml = if i == 9 {
+            format!("name: wf{i}\nsteps:\n  - name: leaf\n    command: [\"echo\", \"x\"]\n")
+        } else {
+            format!(
+                "name: wf{i}\nsteps:\n  - name: next\n    workflow: wf{}\n",
+                i + 1
+            )
+        };
+        list.push(wf(&yaml));
+    }
+    let err = validate_workflows(&list).expect_err("嵌套过深应被拒绝");
+    assert!(err.to_string().contains("嵌套深度"), "got: {err}");
+}
+
+#[test]
+fn validate_workflows_accepts_acyclic_chain() {
+    let parent = wf(r#"
+name: parent
+steps:
+  - name: call
+    workflow: child
+"#);
+    let child = wf(r#"
+name: child
+steps:
+  - name: leaf
+    command: ["echo", "x"]
+"#);
+    validate_workflows(&[parent, child]).expect("无环应通过");
 }

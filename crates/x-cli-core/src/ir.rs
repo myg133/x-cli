@@ -309,6 +309,17 @@ pub struct WorkflowStep {
     /// 会先被解析替换。与 `endpoint` 互斥。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<Vec<String>>,
+    /// 嵌套调用另一个 workflow（按名字）。
+    ///
+    /// 用于把已经验证过的小能力组合成更大的原子能力，避免每个 tool 都重抄一遍步骤。
+    /// 与 `endpoint` / `command` 互斥；输入用 `with` 映射，输出走
+    /// `$steps.<name>.workflow.outputs.<field>`。跨 workflow 的环与深度在
+    /// `workflow::validate_workflows` 里校验。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    /// 嵌套调用时的输入映射：key = 子 workflow 的 input 名，value = 引用表达式
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub with: BTreeMap<String, String>,
     /// 进程步骤的工作目录（相对路径按当前进程 cwd 解析）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -350,12 +361,14 @@ impl WorkflowStep {
         self.endpoint.is_some()
     }
 
-    /// 步骤种类标签（`http` / `exec`），用于结果与文档渲染
+    /// 步骤种类标签（`http` / `exec` / `workflow`），用于结果与文档渲染
     pub fn kind(&self) -> &'static str {
         if self.is_http() {
             "http"
-        } else {
+        } else if self.command.is_some() {
             "exec"
+        } else {
+            "workflow"
         }
     }
 }

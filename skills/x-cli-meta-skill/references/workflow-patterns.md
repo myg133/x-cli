@@ -241,6 +241,29 @@ steps:
 - 需要 ssh / 远程执行时，就写成 `["ssh", "host", "..."]` 这样的数组；x-cli 不区分"本地/远程"，它只负责按数组执行。
 - **默认拒绝**：`x emit` 与 `x serve` 都必须显式加 `--allow-exec`，否则报错。这是有意为之：进程步骤能在运行 skill 的机器上执行任意命令。
 
+## 嵌套调用另一个 workflow
+
+已经写好并验证过的小流程，可以被更大的流程直接调用：
+
+```yaml
+name: 部署并验证
+steps:
+  - name: download
+    workflow: 下载模型
+    with:
+      model: "$input.model_id"
+  - name: serve
+    workflow: 启动服务
+    with:
+      path: "$steps.download.workflow.outputs.path"
+```
+
+- `with` 填子 workflow 的输入；值支持 `$input.x` / `$steps.<n>.…`
+- 子流程的输出在 `$steps.<n>.workflow.outputs.<field>`
+- 结果里的 `nested` 字段带子流程的全部步骤明细，失败时也能看到断在哪
+- 引用不存在 / 成环 / 超过 8 层，emit 阶段就会拒绝
+- 嵌套步骤失败**不会**自动重试（子流程内部可能已有 retry）
+
 ## 条件执行与重试
 
 复杂流程里经常需要"先检查再决定"和"失败重试"，这两件事都在 step 上声明。

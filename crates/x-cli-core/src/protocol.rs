@@ -174,6 +174,9 @@ pub struct WorkflowStepResult {
     /// 实际执行次数（含重试；跳过的步骤为 0）
     #[serde(default)]
     pub attempts: u32,
+    /// 嵌套 workflow 的子步骤明细（仅 `kind: workflow` 的步骤有）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested: Option<Vec<WorkflowStepResult>>,
 }
 
 /// 标准 JSON-RPC 错误码（JSON-RPC 2.0 规范 + x-cli 扩展）。
