@@ -28,11 +28,17 @@ struct TempDir {
 
 impl TempDir {
     fn new(tag: &str) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("系统时间不应早于 UNIX 纪元")
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("x-cli-it-{tag}-{nanos}"));
+        // 并行测试下纳秒时间戳可能重复，加进程内序号保证目录唯一
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("x-cli-it-{tag}-{nanos}-{seq}"));
         fs::create_dir_all(&path).expect("创建临时目录失败");
         Self { path }
     }

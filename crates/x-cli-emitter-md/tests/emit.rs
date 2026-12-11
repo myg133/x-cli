@@ -10,14 +10,23 @@ use x_cli_emitter_md::{MarkdownEmitter, SkillEmitter, SkillFormat};
 const PETSTORE: &str = include_str!("fixtures/petstore.yaml");
 const HTTPBIN: &str = include_str!("fixtures/httpbin.yaml");
 
-/// 测试用临时目录：cargo test 每次新一个
+/// 测试用临时目录：每次调用唯一
+///
+/// 只用纳秒时间戳不够：测试是并行跑的，CI 上两个测试可能拿到同一个纳秒值，
+/// 从而共用一个目录互相污染（曾导致 ubuntu 上 `anthropic_format_*` 偶发失败，
+/// 报 "no endpoints/ dir in anthropic mode"）。加进程内自增序号即可杜绝。
 fn temp_out() -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
     let dir = std::env::temp_dir().join(format!(
-        "x-cli-emitter-test-{}",
+        "x-cli-emitter-test-{}-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
