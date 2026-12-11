@@ -32,7 +32,7 @@ crates/
 |---|---|---|
 | `x-cli` | CLI 入口（`clap` 子命令）| `src/main.rs` |
 | `x-cli-core` | 语义层，IR 全在这里 | `src/ir.rs`（数据模型）/ `openapi.rs`（OAS 解析 + 3.0→3.1 转换）/ `cli_parser.rs`（CliSpec 解析）/ `workflow.rs`（DAG 校验）/ `auth.rs`（认证配置解析）/ `protocol.rs`（JSON-RPC + 错误码）/ `error.rs` |
-| `x-cli-runtime` | 传输 + 执行 | `src/transport.rs`（`serve_stdio` + generic `serve<R,W>`）/ `mcp_transport.rs`（MCP stdio）/ `session.rs`（认证会话 + token 刷新）/ `http.rs`（`HttpCaller`）/ `workflow_executor.rs`（拓扑执行 + `InputRef` 解析）|
+| `x-cli-runtime` | 传输 + 执行 | `src/transport.rs`（`serve_stdio` + generic `serve<R,W>`）/ `mcp_transport.rs`（MCP stdio + `handle_mcp_line`）/ `http_transport.rs`（MCP Streamable HTTP，`POST /mcp`，无 SSE）/ `session.rs`（认证会话 + token 刷新）/ `http.rs`（`HttpCaller`）/ `workflow_executor.rs`（拓扑执行 + `InputRef` 解析）|
 | `x-cli-emitter` | emitter 契约（无渲染逻辑）| `src/lib.rs`（`SkillFormat` + `SkillEmitter`）|
 | `x-cli-emitter-md` | skill 渲染 | `src/lib.rs`（`MarkdownEmitter`，处理 markdown / anthropic / openai）|
 | `x-cli-emitter-mcp` | MCP 描述生成 | `src/lib.rs`（`McpEmitter` 实现 `SkillEmitter`；持有 `CliSpec` → `mcp-tools.json` + `mcp-server.json`）|
