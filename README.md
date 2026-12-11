@@ -76,6 +76,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"call","params":{
 | `x emit <openapi> --out DIR [--workflow wf.yaml]... [--format markdown\|anthropic\|openai\|mcp] [--cli-tools cli.yaml]` | 生成 skill 目录 |
 | `x serve --skill DIR [--base-url URL]` | 启动 stdio JSON-RPC 服务 |
 | `x serve --skill DIR --mcp` | 启动 stdio MCP 服务（已实现） |
+| `x validate --workflow wf.yaml --openapi spec.yaml` | 校验 workflow 语法与 endpoint 引用（emit 前跑一次，能提前暴露错误）|
 
 > 规划中：HTTP Streamable MCP（`x serve --mcp --http :8080`）**尚未实现** —— `serve` 目前只有 stdio 传输，没有 `--http` 参数。
 
