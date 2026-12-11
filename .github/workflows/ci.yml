@@ -45,7 +45,7 @@ jobs:
             crates/x-cli-emitter-mcp -> target
 
       - name: 安装 sccache
-        uses: mozilla-actions/sccache-action@v0
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Format check
         run: cargo fmt --all -- --check

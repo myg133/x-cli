@@ -73,12 +73,13 @@ echo '{"jsonrpc":"2.0","id":1,"method":"call","params":{
 | 命令 | 作用 |
 |---|---|
 | `x parse <openapi>` | 解析 OpenAPI 并打印 IR（debug 用） |
-| `x emit <openapi> --out DIR [--workflow wf.yaml]... [--format md\|anthropic\|openai\|mcp] [--cli-tools cli.yaml]` | 生成 skill 目录 |
+| `x emit <openapi> --out DIR [--workflow wf.yaml]... [--format markdown\|anthropic\|openai\|mcp] [--cli-tools cli.yaml]` | 生成 skill 目录 |
 | `x serve --skill DIR [--base-url URL]` | 启动 stdio JSON-RPC 服务 |
 | `x serve --skill DIR --mcp` | 启动 stdio MCP 服务（已实现） |
-| `x serve --skill DIR --mcp --http :8080` | 后期 启动 HTTP Streamable MCP 服务 |
 
-## 三种输出格式
+> 规划中：HTTP Streamable MCP（`x serve --mcp --http :8080`）**尚未实现** —— `serve` 目前只有 stdio 传输，没有 `--http` 参数。
+
+## 四种输出格式
 
 ### Markdown（默认）
 
@@ -143,6 +144,18 @@ x emit examples/petstore.yaml --out ./out/petstore-tools --format openai
 ```
 
 适合：OpenAI function calling / ChatGPT plugins / 其他 tools 协议。
+
+### MCP
+
+```bash
+x emit examples/petstore.yaml --out ./out/petstore-mcp --format mcp
+```
+
+输出 `mcp-tools.json`（tool 定义）+ `mcp-server.json`（连接配置）+ `.x-cli/ir.json`（runtime 加载用），配合 `x serve --skill DIR --mcp` 使用。
+
+MCP 走独立的 `McpEmitter`，不经过 `SkillEmitter` trait —— 它需要同时拿到 `ApiSpec` + `Workflow[]` + `CliSpec` 三份输入。
+
+适合：支持 **stdio 传输**的 MCP 客户端（当前 `x serve --mcp` 只实现 stdio，HTTP Streamable 尚未实现）。
 
 ---
 

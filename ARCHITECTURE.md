@@ -153,8 +153,8 @@ pub async fn serve_mcp_stdio(
     caller: HttpCaller,
 );
 
-// MCP HTTP Streamable 服务（x serve --mcp --http :8080，后期）
-pub async fn serve_mcp_http(...);
+// 规划中，尚未实现：MCP HTTP Streamable 服务（x serve --mcp --http :8080）
+// pub async fn serve_mcp_http(...);
 
 // 通用 reader/writer 版本（测试 + 未来 sidecar 模式）
 pub async fn serve<R, W>(reader: R, writer: W, ...)

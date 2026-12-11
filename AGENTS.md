@@ -33,15 +33,18 @@ crates/
 | `x-cli-core` | 语义层，IR 全在这里 | `src/ir.rs`（数据模型）/ `openapi.rs`（OAS 解析 + 3.0→3.1 转换）/ `cli_parser.rs`（CliSpec 解析）/ `workflow.rs`（DAG 校验）/ `auth.rs`（认证配置解析）/ `protocol.rs`（JSON-RPC + 错误码）/ `error.rs` |
 | `x-cli-runtime` | 传输 + 执行 | `src/transport.rs`（`serve_stdio` + generic `serve<R,W>`）/ `mcp_transport.rs`（MCP stdio）/ `session.rs`（认证会话 + token 刷新）/ `http.rs`（`HttpCaller`）/ `workflow_executor.rs`（拓扑执行 + `InputRef` 解析）|
 | `x-cli-emitter-md` | skill 渲染 | `src/lib.rs`（`SkillFormat` enum + `SkillEmitter` trait + `MarkdownEmitter`）|
+| `x-cli-emitter-mcp` | MCP 描述生成 | `src/lib.rs`（`McpEmitter::emit_mcp` → `mcp-tools.json` + `mcp-server.json`）|
 
 `lib.rs` 的 re-export 模式：`x-cli-core` 的 `lib.rs` 把所有公开类型 re-export（`pub use ir::ApiSpec`），**外部 crate 写 `use x_cli_core::ApiSpec` 而非 `x_cli_core::ir::ApiSpec`**。新加模块保持这个约定。
 
 ## npm 发布
 
-x-cli 通过 npm 分发（`@myg133/x-cli`），采用平台子包模式：
+x-cli 通过 npm 分发（`@myg133/x-cli`），采用**单一包 + 三平台二进制**模式：
 
-- **主包** `@myg133/x-cli` — `install.js` 做 bin entry，检测平台后 spawn 对应二进制
-- **平台子包** `@myg133/x-cli-{platform}-{arch}` — 每个包包含一个平台二进制，用 `os` + `cpu` 字段限制安装
+- **单包** `@myg133/x-cli` — `install.js` 做 bin entry，运行时按 `process.platform-process.arch` 选 `bin/` 下的二进制并 spawn
+- `files` 只收 `install.js` / `bin/` / `README.md` / `LICENSE`；`bin/` 内含 `x-linux-x64`、`x-win32-x64.exe`、`x-darwin-arm64` 三个产物
+- **没有平台子包**，不使用 `os` / `cpu` 字段限制安装（历史上的子包设计已废弃，别按它改）
+- 二进制**不进 git**（`.gitignore` 排除 `packages/**/bin/` 和 `packages/**/*.exe`），由 CI 发布时 `cp` 进 `bin/`
 
 | 目录 | npm 包名 |
 |---|---|
@@ -64,7 +67,7 @@ CI 配置: `.github/workflows/ci.yml`（使用 npm Trusted Publishers OIDC 认�
 cargo build --release                  # 产物 target/release/x(.exe)
 cargo build --workspace --all-targets  # 含测试
 
-# 测试（**必须** 0 网络，~0.04s 跑完）
+# 测试（**必须** 0 网络，全量 ~0.5s 跑完）
 cargo test --workspace --all-targets
 cargo test -p x-cli-core
 cargo test -p x-cli-emitter-md
@@ -138,7 +141,7 @@ CI 配置在 `.github/workflows/ci.yml`，矩阵 `ubuntu-latest` + `windows-late
 
 - **中文优先** —— doc comment、用户可见错误信息、CLI help、commit message 全用中文。**代码标识符用英文**。
 - **不滥用 emoji** —— 注释 / log 里基本没有；CLI 输出里 `✓` / `✗` 是约定。
-- **新加的 public item 必须有 `///` doc** —— `x-cli-core` 和 `x-cli-emitter-md` 开了 `#![warn(missing_docs)]`。
+- **新加的 public item 必须有 `///` doc** —— `x-cli-core`、`x-cli-runtime`、`x-cli-emitter-md` 开了 `#![warn(missing_docs)]`。
 - **`#![warn(missing_docs)]` 之外不要新加 lint 开关** —— 配合 CI 的 `-D warnings`，新 lint 容易把全员挂掉。
 - 用 `anyhow::Result` / `x_cli_core::Result` + `.with_context(...)`，**非测试代码不用 `unwrap()`**。
 - `tracing` 记日志（runtime / core）；CLI 的进度输出用 `println!` 走 stdout（约定）。
@@ -154,7 +157,7 @@ CI 配置在 `.github/workflows/ci.yml`，矩阵 `ubuntu-latest` + `windows-late
 | 规则 | 原因 |
 |---|---|
 | 集成测试放 `tests/` 目录（**不**放 `#[cfg(test)] mod tests`）| 跟公开 API 解耦，模拟外部用户视角 |
-| **0 网络依赖** —— CI 跑 ~0.04s | 不能让 `cargo test` 受网络影响 |
+| **0 网络依赖** —— 全量 ~0.5s | 不能让 `cargo test` 受网络影响 |
 | fixture 用 `include_str!("fixtures/<name>.yaml")` 内联 | 跨平台相对路径会挂 |
 | fixture 放 `tests/fixtures/` | 别散落 |
 | 加新功能 = 至少 1 正向 + 1 反向测试 | 没测试的 PR 别合 |
@@ -303,6 +306,7 @@ CliSpec YAML 由 **FDE 的 agent** 分析 CLI 文档后手工写，x-cli 只负�
 按场景挑:
 
 - 第一次进来 → `README.md`
+- 安装 / 自动化接入指南 → `SETUP.md`
 - 架构 / 约束细节 → `ARCHITECTURE.md`
 - 端到端怎么用 → `EXAMPLE.md`
 - 真实 OpenAPI（Superset）对接 → `SUPERSET.md`
