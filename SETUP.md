@@ -56,7 +56,7 @@ x --version
 
 ## 第二步：加载 meta-skill（学会造业务 skill）
 
-meta-skill 位于 `out/x-cli-meta-skill/` 目录，是 agent 进入 **Layer 1** 的入口。
+meta-skill 位于 `skills/x-cli-meta-skill/` 目录，是 agent 进入 **Layer 1** 的入口。
 
 **agent 加载 meta-skill 后，获得的能力**：
 
@@ -278,4 +278,4 @@ npm uninstall -g @myg133/x-cli
 
 - GitHub: https://github.com/myg133/x-cli
 - npm: https://www.npmjs.com/package/@myg133/x-cli
-- meta-skill: `out/x-cli-meta-skill/`（在仓库内）
+- meta-skill: `skills/x-cli-meta-skill/`（在仓库内）

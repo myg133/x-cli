@@ -20,10 +20,9 @@ scripts/rust-sweep.local.json
 *.bak
 *.log
 
-# 生成的 skill 输出（按需保留）
+# 生成的 skill 输出（运行时产物，不进 git）
 /generated
 /out/*
-!/out/x-cli-meta-skill/
 
 # AI 工具工作目录
 .aionrs/

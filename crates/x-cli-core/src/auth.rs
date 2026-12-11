@@ -3,7 +3,7 @@
 //! 业务 skill 目录里的 `auth.yaml` 是 session bootstrap 的声明式配置。
 //! x-cli serve 启动时按此文件自动登录拿 token、注入 Bearer header、在 401 时 re-login。
 //!
-//! Scope 详见 `out/x-cli-meta-skill/scope.md`。本模块只关心 schema 形状 + 校验,
+//! Scope 详见 `skills/x-cli-meta-skill/references/scope.md`。本模块只关心 schema 形状 + 校验,
 //! 真正的登录 / 401 retry 逻辑在 `x-cli-runtime`。
 
 use serde::{Deserialize, Serialize};

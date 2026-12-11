@@ -9,7 +9,7 @@
 
 | 资产 | 路径 | 分发方式 | 安装方式 |
 |---|---|---|---|
-| meta-skill 文档 | `out/x-cli-meta-skill/` | git 仓库 / zip / 拷贝 | 装到 `~/.claude/skills/` 等 |
+| meta-skill 文档 | `skills/x-cli-meta-skill/` | git 仓库 / zip / 拷贝 | 装到 `~/.claude/skills/` 等 |
 | x-cli binary | `packages/x-cli-npm/` | npm publish | `pnpm install -g @myg133/x-cli` |
 
 **agent 加载 meta-skill 后**，meta-skill 会**自动**引导 agent 跑 `pnpm install -g @myg133/x-cli` 装 binary。
@@ -19,7 +19,7 @@
 **包含**（必须一起分发）：
 
 - `SKILL.md`（入口）
-- `references/commands.md` / `references/auth-references.md` / `references/workflow-references.md` / `references/troubleshooting.md` / `references/scope.md`
+- `references/commands.md` / `references/auth-patterns.md` / `references/workflow-patterns.md` / `references/troubleshooting.md` / `references/scope.md`
 - `references/x-cli.clispec.yaml`（x-cli 命令定义，Agent 可结构化调用）
 - `templates/business-skill.yaml`（业务 skill 生成模板）
 - `templates/example-*.yaml`（模板使用示例）
@@ -44,10 +44,10 @@
 
 ```bash
 # POSIX
-zip -r x-cli-skill.zip out/x-cli-meta-skill/ -x "out/x-cli-meta-skill/generated/*"
+zip -r x-cli-skill.zip skills/x-cli-meta-skill/ -x "skills/x-cli-meta-skill/generated/*"
 
 # Windows PowerShell
-Compress-Archive -Path out/x-cli-meta-skill -DestinationPath x-cli-skill.zip
+Compress-Archive -Path skills/x-cli-meta-skill -DestinationPath x-cli-skill.zip
 ```
 
 **排除 `generated/`**——里面可能是几百 MB 的业务 skill（Superset 1.27MB OpenAPI emit 出来 ~3.2MB skill），不应该进分发包。
@@ -56,7 +56,7 @@ Compress-Archive -Path out/x-cli-meta-skill -DestinationPath x-cli-skill.zip
 
 ```bash
 # 给 Claude Code 注入（POSIX）
-cp -r out/x-cli-meta-skill ~/.claude/skills/x-cli-skill-factory
+cp -r skills/x-cli-meta-skill ~/.claude/skills/x-cli-skill-factory
 
 # Windows
 Copy-Item -Recurse out\x-cli-meta-skill "$env:USERPROFILE\.claude\skills\x-cli-skill-factory"
@@ -66,9 +66,9 @@ Copy-Item -Recurse out\x-cli-meta-skill "$env:USERPROFILE\.claude\skills\x-cli-s
 
 ```bash
 # POSIX
-test -f out/x-cli-meta-skill/SKILL.md && \
-test -f out/x-cli-meta-skill/references/commands.md && \
-test -f out/x-cli-meta-skill/distribution.md && \
+test -f skills/x-cli-meta-skill/SKILL.md && \
+test -f skills/x-cli-meta-skill/references/commands.md && \
+test -f skills/x-cli-meta-skill/distribution.md && \
 echo "OK: meta-skill 完整"
 
 # Windows PowerShell
@@ -155,24 +155,24 @@ x serve --skill C:\Users\me\skills\petstore
 
 最小清单（**这个一定要有**）：
 
-1. `out/x-cli-meta-skill/SKILL.md`
-2. `out/x-cli-meta-skill/references/commands.md`
-3. `out/x-cli-meta-skill/references/auth-references.md`
-4. `out/x-cli-meta-skill/references/workflow-references.md`
-5. `out/x-cli-meta-skill/references/troubleshooting.md`
-6. `out/x-cli-meta-skill/references/scope.md`
-7. `out/x-cli-meta-skill/references/x-cli.clispec.yaml`
-8. `out/x-cli-meta-skill/distribution.md`
+1. `skills/x-cli-meta-skill/SKILL.md`
+2. `skills/x-cli-meta-skill/references/commands.md`
+3. `skills/x-cli-meta-skill/references/auth-patterns.md`
+4. `skills/x-cli-meta-skill/references/workflow-patterns.md`
+5. `skills/x-cli-meta-skill/references/troubleshooting.md`
+6. `skills/x-cli-meta-skill/references/scope.md`
+7. `skills/x-cli-meta-skill/references/x-cli.clispec.yaml`
+8. `skills/x-cli-meta-skill/distribution.md`
 
 可选清单（**强烈建议带上**）：
 
-9. `out/x-cli-meta-skill/examples/*.md`（5 个）
-10. `out/x-cli-meta-skill/templates/business-skill.yaml`
-11. `out/x-cli-meta-skill/templates/example-*.yaml`
+9. `skills/x-cli-meta-skill/examples/*.md`（5 个）
+10. `skills/x-cli-meta-skill/templates/business-skill.yaml`
+11. `skills/x-cli-meta-skill/templates/example-*.yaml`
 
 不要发（**会污染**）：
 
-- `out/x-cli-meta-skill/generated/`（运行时产物）
+- `skills/x-cli-meta-skill/generated/`（运行时产物）
 
 **binary 不在 meta-skill 里**，单独从 npm 包装。
 

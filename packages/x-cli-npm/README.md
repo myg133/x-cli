@@ -40,7 +40,7 @@ x --version
 |---|---|
 | `crates/x-cli/` | Rust 源码（`cargo build --release` 产出二进制） |
 | `packages/x-cli-npm/` | **本目录**，npm 分发包 |
-| `out/x-cli-meta-skill/` | meta-skill 文档（教 agent 怎么用 x） |
+| `skills/x-cli-meta-skill/` | meta-skill 文档（教 agent 怎么用 x） |
 | `out/superset-skill/` | 业务 skill（用 `x emit` 生成的） |
 
 ## 发布流程

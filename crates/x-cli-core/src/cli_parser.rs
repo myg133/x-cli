@@ -62,7 +62,7 @@ mod tests {
     #[test]
     fn parse_x_cli_clispec() {
         // 验证 x-cli 自带的 CliSpec 格式正确
-        let yaml = include_str!("../../../out/x-cli-meta-skill/references/x-cli.clispec.yaml");
+        let yaml = include_str!("../../../skills/x-cli-meta-skill/references/x-cli.clispec.yaml");
         let spec = parse_cli_spec_str(yaml).expect("x-cli.clispec.yaml should be valid");
 
         // 应该包含 4 个工具：parse, emit, validate, serve
