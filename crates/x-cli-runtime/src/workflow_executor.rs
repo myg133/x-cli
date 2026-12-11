@@ -62,7 +62,7 @@ impl WorkflowExecutor {
         let input_obj = inputs.as_object().cloned().unwrap_or_default();
 
         // 决定执行顺序：默认数组顺序；任何 step 有 depends_on 走拓扑序
-        let order = execution_order(&workflow);
+        let order = execution_order(&workflow)?;
 
         let mut step_outputs: HashMap<String, Value> = HashMap::new();
         let mut results: Vec<WorkflowStepResult> = Vec::new();
@@ -250,10 +250,10 @@ fn lookup_path(root: &Value, path: &[String]) -> Option<Value> {
 /// 决定 step 执行顺序：
 /// - 如果所有 step.depends_on 都是空，按数组顺序
 /// - 否则按 Kahn's 拓扑排序（稳定：同层按数组位置）
-fn execution_order(workflow: &Workflow) -> Vec<&WorkflowStep> {
+fn execution_order(workflow: &Workflow) -> Result<Vec<&WorkflowStep>, RpcError> {
     let has_deps = workflow.steps.iter().any(|s| !s.depends_on.is_empty());
     if !has_deps {
-        return workflow.steps.iter().collect();
+        return Ok(workflow.steps.iter().collect());
     }
 
     use std::collections::{BTreeMap, HashMap};
@@ -280,12 +280,14 @@ fn execution_order(workflow: &Workflow) -> Vec<&WorkflowStep> {
 
     let mut order: Vec<&WorkflowStep> = Vec::with_capacity(workflow.steps.len());
     while let Some(name) = ready.pop() {
-        let step = workflow
-            .steps
-            .iter()
-            .find(|s| s.name == name)
-            .expect("step exists");
-        order.push(step);
+        // ready 里的名字都来自 workflow.steps，索引必然存在。
+        // 取不到时返回内部错误码而不是 panic —— 库代码 panic 会绕过 JSON-RPC 错误契约。
+        let idx = name_to_idx.get(name).copied().ok_or_else(|| RpcError {
+            code: error_code::INTERNAL_ERROR,
+            message: format!("workflow 拓扑排序内部状态不一致：step `{name}` 不在索引中"),
+            data: None,
+        })?;
+        order.push(&workflow.steps[idx]);
 
         // 找依赖了 `name` 的 step，in_degree -1
         for s in &workflow.steps {
@@ -301,5 +303,5 @@ fn execution_order(workflow: &Workflow) -> Vec<&WorkflowStep> {
         ready.sort_by_key(|n| name_to_idx.get(n).copied().unwrap_or(usize::MAX));
     }
 
-    order
+    Ok(order)
 }

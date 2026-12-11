@@ -175,10 +175,13 @@ fn detect_cycles(w: &Workflow) -> Result<()> {
         // 找依赖了这个 step 的 step（反向遍历）
         for (n, dep_list) in &deps {
             if dep_list.contains(&name) {
-                let d = in_degree.get_mut(n).unwrap();
-                *d -= 1;
-                if *d == 0 {
-                    queue.push(n);
+                // in_degree 的 key 与 deps 完全同源（上面用同一份 deps 构造），
+                // 取不到只可能是内部状态损坏；用 if let 避免 panic。
+                if let Some(d) = in_degree.get_mut(n) {
+                    *d -= 1;
+                    if *d == 0 {
+                        queue.push(n);
+                    }
                 }
             }
         }

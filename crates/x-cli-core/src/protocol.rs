@@ -22,13 +22,16 @@ pub struct RpcRequest {
 
 impl RpcRequest {
     /// 快速构造一个 `call` 请求
-    pub fn call(id: RpcId, params: CallParams) -> Self {
-        Self {
+    ///
+    /// `CallParams` 只由字符串与 JSON Value 组成，序列化实际不会失败；
+    /// 返回 `Result` 是为了不把 panic 暴露给调用方。
+    pub fn call(id: RpcId, params: CallParams) -> Result<Self, serde_json::Error> {
+        Ok(Self {
             jsonrpc: "2.0".to_string(),
             id,
             method: RpcMethod::Call,
-            params: serde_json::to_value(params).expect("CallParams serializes"),
-        }
+            params: serde_json::to_value(params)?,
+        })
     }
 }
 

@@ -26,15 +26,27 @@ enum SkillFormatArg {
     Mcp,
 }
 
-impl From<SkillFormatArg> for SkillFormat {
-    fn from(a: SkillFormatArg) -> Self {
-        match a {
-            SkillFormatArg::Markdown => SkillFormat::Markdown,
-            SkillFormatArg::Anthropic => SkillFormat::Anthropic,
-            SkillFormatArg::Openai => SkillFormat::OpenAITools,
-            SkillFormatArg::Mcp => {
-                unreachable!("MCP format 不走原有的 SkillEmitter trait")
-            }
+impl SkillFormatArg {
+    /// 转成 `SkillFormat`。
+    ///
+    /// MCP 走独立的 `McpEmitter`，不经过 `SkillFormat`，因此返回 `None`
+    /// —— 这样"是否经过 SkillEmitter"由返回值表达，不依赖调用顺序。
+    fn to_skill_format(self) -> Option<SkillFormat> {
+        match self {
+            SkillFormatArg::Markdown => Some(SkillFormat::Markdown),
+            SkillFormatArg::Anthropic => Some(SkillFormat::Anthropic),
+            SkillFormatArg::Openai => Some(SkillFormat::OpenAITools),
+            SkillFormatArg::Mcp => None,
+        }
+    }
+
+    /// CLI 输出里展示的格式标签
+    fn label(self) -> &'static str {
+        match self {
+            SkillFormatArg::Markdown => "markdown",
+            SkillFormatArg::Anthropic => "anthropic",
+            SkillFormatArg::Openai => "openai-tools",
+            SkillFormatArg::Mcp => "mcp",
         }
     }
 }
@@ -210,17 +222,20 @@ async fn cmd_emit(
         None
     };
 
-    if format == SkillFormatArg::Mcp {
+    match format.to_skill_format() {
         // MCP 格式：直接用 McpEmitter
-        McpEmitter::emit_mcp(&spec, &parsed_workflows, cli_spec.as_ref(), &out)
-            .context("emit mcp")?;
-    } else {
+        None => {
+            McpEmitter::emit_mcp(&spec, &parsed_workflows, cli_spec.as_ref(), &out)
+                .context("emit mcp")?;
+        }
         // 其他格式：走现有的 SkillEmitter trait
-        let emitter = MarkdownEmitter::new();
-        emitter
-            .emit(&spec, &parsed_workflows, &out, format.into())
-            .await
-            .context("emit")?;
+        Some(skill_format) => {
+            let emitter = MarkdownEmitter::new();
+            emitter
+                .emit(&spec, &parsed_workflows, &out, skill_format)
+                .await
+                .context("emit")?;
+        }
     }
 
     // 缓存 IR 供 serve 使用
@@ -236,10 +251,7 @@ async fn cmd_emit(
     }
 
     // 确定格式标签
-    let format_name = match format {
-        SkillFormatArg::Mcp => "mcp",
-        f => format_label(f.into()),
-    };
+    let format_name = format.label();
 
     println!(
         "✓ 解析 {} 个接口、{} 个工作流{}，格式 {} 写入 {}",
@@ -253,14 +265,6 @@ async fn cmd_emit(
         out.display()
     );
     Ok(())
-}
-
-fn format_label(f: SkillFormat) -> &'static str {
-    match f {
-        SkillFormat::Markdown => "markdown",
-        SkillFormat::Anthropic => "anthropic",
-        SkillFormat::OpenAITools => "openai-tools",
-    }
 }
 
 async fn cmd_serve(
