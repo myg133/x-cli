@@ -6,6 +6,7 @@
 
 pub mod auth;
 pub mod cli_parser;
+pub mod cluster;
 pub mod error;
 pub mod ir;
 pub mod openapi;
@@ -17,6 +18,7 @@ pub use auth::{
     RefreshConfig, TokenSource,
 };
 pub use cli_parser::{parse_cli_spec, parse_cli_spec_str};
+pub use cluster::{cluster_create_then_read, ClusterCandidate};
 pub use error::{Error, Result};
 pub use ir::{
     ApiSpec, CliArg, CliOutputType, CliSpec, CliTool, Domain, Endpoint, HttpMethod, InputRef,

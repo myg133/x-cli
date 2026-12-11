@@ -220,6 +220,17 @@ job 构成：
 - 失败时 `error.data` 保持向后兼容：HTTP 步骤仍带 `status` / `body`，另外追加 `steps`（已完成步骤明细）。
 - **进程步骤是高危能力**：`x emit` 与 `x serve` 都默认拒绝，必须显式 `--allow-exec`。新增任何"能执行本机命令"的能力时，沿用这个默认拒绝的闸门，不要绕过。
 
+### 生成期聚类（`x-cli-core/src/cluster.rs`）
+
+`x emit --cluster` 从 spec 推断多接口组合，产出草稿到 `workflows/_candidates/`。
+
+**硬约束：草稿永远不自动生效。**
+
+- tool 名 = workflow 名 = ABI，自动起的名字必须人工确认后才能进 `workflows/`；
+- `_candidates` 是子目录，`load_workflows`（`main.rs`）只读 `workflows/*.yaml` 文件、跳过子目录，所以草稿既不会被 serve 加载，也不会进 `mcp-tools.json`；
+- 每份草稿在写盘前都会过 `validate_with_spec`，保证人工移进 `workflows/` 后 serve 能起来；
+- 只做**有确定数据依赖**的推断（生产者的主键字段 = 消费者的同名参数、且集合根相同）。按 tags 分组之类的模糊启发式不要加——产出的是噪音，不是能力。
+
 ### 加新 CLI 子命令
 
 1. `x-cli/src/main.rs` 的 `Cmd` enum 加变体 + `#[arg(...)]`。

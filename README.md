@@ -299,6 +299,30 @@ steps:
 
 执行结果里每一步都带 `kind`（`http` / `exec`）与 `failed` 标记；某一步失败时，错误的 `data.steps` 会带回**已完成步骤**，便于 agent 判断进度。
 
+### 生成期聚类（`--cluster`）
+
+`x emit --cluster` 会从 OpenAPI 里推断**有真实数据依赖**的多接口组合，产出 workflow 草稿：
+
+```bash
+x emit examples/petstore.yaml --out ./out/skill --cluster
+```
+
+```
+  候选 pets_create_and_read ← `pet__post__pets` 的 2xx 响应含字段 `id`，`pet__get__pets_petId` 的参数 `petId` 指向同一资源 `pets`
+  候选 orders_create_and_read ← ...
+✓ 生成 2 个候选草稿到 out/skill/workflows/_candidates/
+```
+
+只识别一种形状：**创建返回 id → 查询消费同一个 id**（`POST /pets` + `GET /pets/{petId}`）。这种组合在 spec 里有确定的数据依赖，可以机械推断。
+
+草稿落在 `workflows/_candidates/`，**`x serve` 不会加载**（它只读 `workflows/` 目录下的 `.yaml` 文件，子目录被忽略），也不会出现在 `mcp-tools.json` 里。**tool 名即 ABI**，所以必须人工确认：
+
+1. 打开草稿看 `description` 里的推断理由，判断这个组合在业务上是否真的成立
+2. 把 tool 名改成业务语言（`pets_create_and_read` 只是占位）
+3. 移进 `workflows/`，重新 emit
+
+不做的事（有意为之）：不按 tags 粗暴分组（产出的多是噪音）、不猜业务语义（"加标签"要调 3 个接口，spec 里看不出来）、不自动生效。
+
 ---
 
 ## 错误码

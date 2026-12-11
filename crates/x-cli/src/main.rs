@@ -86,6 +86,15 @@ enum Cmd {
         /// 进程步骤让生成的 skill 具备执行本机命令的能力，属于高危能力，默认拒绝。
         #[arg(long)]
         allow_exec: bool,
+        /// 从 OpenAPI 推断多接口组合，产出 workflow 草稿到 workflows/_candidates/
+        ///
+        /// 只识别有真实数据依赖的形状（创建返回 id → 查询消费 id）。
+        /// 草稿**不会自动生效**：tool 名即 ABI，必须人工复核后移进 workflows/。
+        #[arg(long)]
+        cluster: bool,
+        /// 候选草稿数量上限
+        #[arg(long, value_name = "N", default_value_t = 20)]
+        cluster_max: usize,
     },
     /// 启动 stdio JSON-RPC / MCP 服务
     Serve {
@@ -140,7 +149,23 @@ async fn main() -> Result<()> {
             cli_tools,
             format,
             allow_exec,
-        } => cmd_emit(openapi, out, workflow, cli_tools, format, allow_exec).await,
+            cluster,
+            cluster_max,
+        } => {
+            cmd_emit(
+                openapi,
+                out,
+                workflow,
+                cli_tools,
+                EmitOptions {
+                    format,
+                    allow_exec,
+                    cluster,
+                    cluster_max,
+                },
+            )
+            .await
+        }
         Cmd::Serve {
             skill,
             mcp,
@@ -203,14 +228,29 @@ fn cmd_parse(openapi: PathBuf) -> Result<()> {
     Ok(())
 }
 
+/// `x emit` 的选项。
+///
+/// 打包成结构体是为了避免把 8 个位置参数一路传下去（clippy 阈值是 7）。
+struct EmitOptions {
+    format: SkillFormatArg,
+    allow_exec: bool,
+    cluster: bool,
+    cluster_max: usize,
+}
+
 async fn cmd_emit(
     openapi: PathBuf,
     out: PathBuf,
     workflows: Vec<PathBuf>,
     cli_tools: Option<PathBuf>,
-    format: SkillFormatArg,
-    allow_exec: bool,
+    opts: EmitOptions,
 ) -> Result<()> {
+    let EmitOptions {
+        format,
+        allow_exec,
+        cluster,
+        cluster_max,
+    } = opts;
     let spec = parse_openapi(&openapi).context("parse openapi")?;
     std::fs::create_dir_all(&out).context("create out dir")?;
 
@@ -245,6 +285,29 @@ async fn cmd_emit(
                 "workflow `{name}` 含本地进程步骤（command）。\
                  这类步骤可在运行 skill 的机器上执行任意命令，需显式加 --allow-exec 才会生成"
             );
+        }
+    }
+
+    // 生成期聚类：只产出草稿，不自动生效（tool 名即 ABI，猜错就是破坏）
+    if cluster {
+        let candidates =
+            x_cli_core::cluster_create_then_read(&spec, &parsed_workflows, cluster_max);
+        if candidates.is_empty() {
+            println!("· 未发现可推断的多接口组合（只识别「创建→回读」这类有数据依赖的形状）");
+        } else {
+            let dir = out.join("workflows").join("_candidates");
+            std::fs::create_dir_all(&dir).context("create candidates dir")?;
+            for c in &candidates {
+                // 草稿必须自身合法，否则人工移进 workflows/ 时会让 serve 起不来
+                validate_with_spec(&c.workflow, &spec)
+                    .with_context(|| format!("候选 `{}` 校验失败", c.workflow.name))?;
+                let yaml = serde_yaml::to_string(&c.workflow).context("serialize candidate")?;
+                std::fs::write(dir.join(format!("{}.yaml", c.workflow.name)), yaml)
+                    .context("write candidate")?;
+                println!("  候选 {} ← {}", c.workflow.name, c.rationale);
+            }
+            println!("✓ 生成 {} 个候选草稿到 {}", candidates.len(), dir.display());
+            println!("  草稿不会生效：复核语义并确认 tool 名后，移进 workflows/ 重新 emit");
         }
     }
 

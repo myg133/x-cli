@@ -404,6 +404,98 @@ fn serve_refuses_exec_workflow_without_allow_exec() {
     );
 }
 
+// ─────────────────── 生成期聚类（--cluster）───────────────────
+
+#[test]
+fn emit_cluster_writes_draft_candidates_that_are_not_tools() {
+    let dir = TempDir::new("cluster-drafts");
+    let spec = dir.write("petstore.yaml", PETSTORE);
+    let out_dir = dir.join("out");
+
+    let out = run(&[
+        "emit",
+        as_str(&spec),
+        "--out",
+        as_str(&out_dir),
+        "--format",
+        "mcp",
+        "--cluster",
+    ]);
+    assert!(out.status.success(), "stderr: {}", stderr_of(&out));
+
+    let draft = out_dir
+        .join("workflows")
+        .join("_candidates")
+        .join("pets_create_and_read.yaml");
+    assert!(draft.is_file(), "应产出候选草稿: {}", draft.display());
+
+    // 关键契约：草稿不能出现在 tools 清单里（tool 名即 ABI，必须人工确认）
+    let tools = fs::read_to_string(out_dir.join("mcp-tools.json")).expect("读 mcp-tools.json");
+    assert!(
+        !tools.contains("pets_create_and_read"),
+        "候选草稿不应出现在 mcp-tools.json 中"
+    );
+}
+
+#[test]
+fn emit_without_cluster_writes_no_candidates() {
+    let dir = TempDir::new("cluster-off");
+    let spec = dir.write("petstore.yaml", PETSTORE);
+    let out_dir = dir.join("out");
+
+    let out = run(&[
+        "emit",
+        as_str(&spec),
+        "--out",
+        as_str(&out_dir),
+        "--format",
+        "mcp",
+    ]);
+    assert!(out.status.success(), "stderr: {}", stderr_of(&out));
+    assert!(
+        !out_dir.join("workflows").join("_candidates").exists(),
+        "不带 --cluster 时不应产生候选目录"
+    );
+}
+
+#[test]
+fn emit_cluster_does_not_change_tools_output() {
+    let dir = TempDir::new("cluster-parity");
+    let spec = dir.write("petstore.yaml", PETSTORE);
+
+    let plain = dir.join("plain");
+    let with_cluster = dir.join("with-cluster");
+
+    let a = run(&[
+        "emit",
+        as_str(&spec),
+        "--out",
+        as_str(&plain),
+        "--format",
+        "mcp",
+    ]);
+    assert!(a.status.success(), "stderr: {}", stderr_of(&a));
+
+    let b = run(&[
+        "emit",
+        as_str(&spec),
+        "--out",
+        as_str(&with_cluster),
+        "--format",
+        "mcp",
+        "--cluster",
+    ]);
+    assert!(b.status.success(), "stderr: {}", stderr_of(&b));
+
+    let plain_tools = fs::read_to_string(plain.join("mcp-tools.json")).expect("read plain");
+    let cluster_tools =
+        fs::read_to_string(with_cluster.join("mcp-tools.json")).expect("read cluster");
+    assert_eq!(
+        plain_tools, cluster_tools,
+        "--cluster 只能多产出草稿文件，不能改变 tool 清单"
+    );
+}
+
 // ─────────────────────────── 版本一致性 ───────────────────────────
 
 #[test]

@@ -103,6 +103,27 @@ emit 阶段会拒：
 
 ## 典型 workflow 模式（业务推断）
 
+### 先跑 `--cluster` 拿草稿，再人工改
+
+写 workflow 前先跑一次聚类，能省掉"从 276 个接口里找哪些有依赖关系"的活：
+
+```bash
+x emit <openapi> --out ./generated/<name> --cluster
+```
+
+产物在 `workflows/_candidates/`，每份草稿的 `description` 里写着推断理由，例如：
+
+```
+`pet__post__pets` 的 2xx 响应含字段 `id`，`pet__get__pets_petId` 的参数 `petId` 指向同一资源 `pets`
+```
+
+它只识别**创建返回 id → 查询消费 id**这一种有确定数据依赖的形状。草稿**不会生效**：
+
+- 名字是占位的（`pets_create_and_read`），tool 名即 ABI，必须改成业务语言；
+- 要移进 `workflows/`（不是 `_candidates/`）再重新 emit 才会被加载。
+
+聚类覆盖不到的模式（比如"打标签要调 3 个接口"），仍然要你读 spec 手工写——这类业务语义推不出来。
+
 ### 模式 A：登录态后续调用
 
 ```yaml
