@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main]
 
+# 同一 ref 的连续推送取消旧 run，避免并行跑多套三平台矩阵
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
@@ -21,6 +26,9 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # macOS runner 在 GitHub 上很紧俏（曾出现排队 15 分钟仍未分配）：
+    # 只在推 main 或打 tag 时跑，PR 只跑 Linux + Windows。
+    if: matrix.os != 'macos-latest' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:
@@ -34,15 +42,15 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Cache cargo registry & target
+      # 职责拆分：这个 action 只负责 cargo registry / git 的下载缓存；
+      # 编译产物交给下面的 sccache，两者不再重复缓存 target/。
+      # 注意 workspaces 必须写 `. -> target`：Cargo workspace 的产物在仓库根，
+      # 之前指向 crates/*/target 而那些目录并不存在，等于缓存了空路径。
+      - name: Cache cargo registry
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            crates/x-cli -> target
-            crates/x-cli-core -> target
-            crates/x-cli-runtime -> target
-            crates/x-cli-emitter-md -> target
-            crates/x-cli-emitter-mcp -> target
+          workspaces: . -> target
+          cache-targets: false
 
       - name: 安装 sccache
         uses: mozilla-actions/sccache-action@v0.0.11
@@ -68,6 +76,23 @@ jobs:
           name: x-cli-${{ matrix.os == 'ubuntu-latest' && 'linux-x64' || matrix.os == 'windows-latest' && 'win32-x64' || 'darwin-arm64' }}
           path: target/release/x${{ matrix.os == 'windows-latest' && '.exe' || '' }}
           if-no-files-found: error
+
+  # ──────────────────────────────────────────────
+  # 供应链安全审计
+  # ──────────────────────────────────────────────
+  audit:
+    name: audit (advisories)
+    runs-on: ubuntu-latest
+    # 先以 advisory 形式跑，观察几轮确认基线干净后再去掉 continue-on-error 改为阻塞。
+    # RustSec 数据库每天都有新增公告，直接阻塞会让"与本次改动无关"的公告挂掉 PR。
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检查已知漏洞（RustSec advisory）
+        uses: EmbarkStudios/cargo-deny-action@v2.1.5
+        with:
+          command: check advisories
 
   # ──────────────────────────────────────────────
   # 发布到 npm（仅打 tag 时触发）
