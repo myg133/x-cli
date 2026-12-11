@@ -120,14 +120,28 @@ impl WorkflowExecutor {
             }
         }
 
-        // outputs 默认取最后一步的 body / json，保持既有行为
-        let outputs = results.last().and_then(|r| {
-            if r.body.is_null() {
-                None
-            } else {
-                Some(r.body.clone())
+        // 有显式 outputs 投影时按投影返回；否则沿用历史行为（最后一步 body/json）
+        let outputs = if workflow.outputs.is_empty() {
+            results.last().and_then(|r| {
+                if r.body.is_null() {
+                    None
+                } else {
+                    Some(r.body.clone())
+                }
+            })
+        } else {
+            let mut projected = serde_json::Map::new();
+            for (key, raw) in &workflow.outputs {
+                let value =
+                    resolve_value(raw, &input_obj, &step_outputs).map_err(|e| RpcError {
+                        code: error_code::WORKFLOW_INPUT_INVALID,
+                        message: format!("output `{key}`: {e}"),
+                        data: None,
+                    })?;
+                projected.insert(key.clone(), value);
             }
-        });
+            Some(Value::Object(projected))
+        };
 
         Ok(WorkflowRunResult {
             status: "ok".to_string(),

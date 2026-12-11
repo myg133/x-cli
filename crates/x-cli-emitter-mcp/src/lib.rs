@@ -207,14 +207,39 @@ fn build_workflow_tool(wf: &Workflow) -> serde_json::Value {
     let mut required = Vec::new();
 
     for input in &wf.inputs {
-        properties.insert(
-            input.name.clone(),
-            serde_json::json!({
-                "type": schema_type_to_mcp(&input.r#type),
-                "description": input.description.clone().unwrap_or_default(),
-            }),
+        let mut prop = serde_json::Map::new();
+        prop.insert(
+            "type".to_string(),
+            serde_json::Value::String(schema_type_to_mcp(&input.r#type).to_string()),
         );
-        if input.default.is_none() {
+        if let Some(desc) = &input.description {
+            prop.insert(
+                "description".to_string(),
+                serde_json::Value::String(desc.clone()),
+            );
+        }
+        if let Some(variants) = &input.r#enum {
+            prop.insert(
+                "enum".to_string(),
+                serde_json::Value::Array(
+                    variants
+                        .iter()
+                        .cloned()
+                        .map(serde_json::Value::String)
+                        .collect(),
+                ),
+            );
+        }
+        // 透传额外 schema 片段；必须是 object，否则会产出非法的 tool schema
+        if let Some(extra) = &input.schema {
+            if let Some(extra_obj) = extra.as_object() {
+                for (k, v) in extra_obj {
+                    prop.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        properties.insert(input.name.clone(), serde_json::Value::Object(prop));
+        if input.is_required() {
             required.push(input.name.clone());
         }
     }
@@ -303,6 +328,7 @@ fn auto_generate_workflow(endpoint: &Endpoint) -> Workflow {
             r#type: schema_type_to_mcp(&p.schema.name).to_string(),
             description: p.description.clone(),
             default: None,
+            ..Default::default()
         });
     }
     if let Some(rb) = &endpoint.request_body {
@@ -313,6 +339,7 @@ fn auto_generate_workflow(endpoint: &Endpoint) -> Workflow {
                 r#type: "object".to_string(),
                 description: Some(format!("请求体（{}）", rb.schema.name)),
                 default: None,
+                ..Default::default()
             });
         }
     }
@@ -366,6 +393,7 @@ fn auto_generate_workflow(endpoint: &Endpoint) -> Workflow {
         name,
         description: Some(description),
         inputs,
+        outputs: BTreeMap::new(),
         steps: vec![step],
     }
 }
@@ -503,7 +531,9 @@ mod tests {
                 description: Some("宠物名字".into()),
                 r#type: "string".into(),
                 default: None,
+                ..Default::default()
             }],
+            outputs: BTreeMap::new(),
             steps: vec![],
         }]
     }
@@ -599,6 +629,41 @@ tools:
     }
 
     #[test]
+    fn workflow_tool_schema_carries_enum_required_and_extra_schema() {
+        let wf = Workflow {
+            name: "rich".into(),
+            description: None,
+            inputs: vec![WorkflowInput {
+                name: "mode".into(),
+                r#type: "string".into(),
+                description: Some("模式".into()),
+                default: None,
+                // 显式 required: false 应压过"没有 default 就必填"的历史语义
+                required: Some(false),
+                r#enum: Some(vec!["fast".into(), "slow".into()]),
+                schema: Some(json!({ "maxLength": 8 })),
+            }],
+            outputs: BTreeMap::new(),
+            steps: vec![],
+        };
+
+        let tool = build_workflow_tool(&wf);
+        let prop = &tool["inputSchema"]["properties"]["mode"];
+
+        assert_eq!(prop["type"], "string");
+        assert_eq!(prop["description"], "模式");
+        assert_eq!(prop["enum"][1], "slow");
+        assert_eq!(prop["maxLength"], 8, "额外 schema 片段应被透传");
+        assert!(
+            tool["inputSchema"]["required"]
+                .as_array()
+                .expect("required 数组")
+                .is_empty(),
+            "required: false 的输入不应进 required 列表"
+        );
+    }
+
+    #[test]
     fn emit_mcp_writes_workflow_yaml_for_serve() {
         // 回归用：`x serve` 只从 <skill>/workflows/*.yaml 加载用户 workflow。
         // 之前 mcp 发射器没写这些文件，导致 tools/list 列出的 workflow 在
@@ -670,7 +735,9 @@ tools:
                 description: Some("宠物名字".into()),
                 r#type: "string".into(),
                 default: None,
+                ..Default::default()
             }],
+            outputs: BTreeMap::new(),
             steps: vec![],
         };
         let tool = build_workflow_tool(&wf);

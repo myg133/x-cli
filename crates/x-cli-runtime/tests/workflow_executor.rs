@@ -682,6 +682,45 @@ fn run_req(name: &str) -> String {
 }
 
 #[tokio::test]
+async fn workflow_outputs_projection_replaces_last_step_body() {
+    // 显式 outputs：返回的是投影出来的对象，而不是"最后一步 body"
+    let (base, _handle) = spawn_local_server(r#"{"id":"abc","name":"fluffy"}"#.to_string()).await;
+
+    let yaml = r#"
+name: projected
+steps:
+  - name: h1
+    endpoint: echo__get__anything_path
+    inputs:
+      path_params:
+        path: "demo"
+outputs:
+  the_id: "$steps.h1.response.body.id"
+  static_note: "done"
+"#;
+    let wf = workflow(yaml);
+    let mut wfs = BTreeMap::new();
+    wfs.insert(wf.name.clone(), wf.clone());
+
+    let req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"workflow.run","params":{{"workflow":{:?},"inputs":{{}}}}}}"#,
+        wf.name
+    );
+    let resp = run_rpc(spec_with_base(&base), wfs, &req).await;
+    let v: serde_json::Value = serde_json::from_str(&resp[0]).expect("parse resp");
+
+    let outputs = v["result"]["outputs"]
+        .as_object()
+        .unwrap_or_else(|| panic!("outputs 应是对象: {v}"));
+    assert_eq!(outputs.get("the_id").and_then(|x| x.as_str()), Some("abc"));
+    assert_eq!(
+        outputs.get("static_note").and_then(|x| x.as_str()),
+        Some("done")
+    );
+    assert_eq!(outputs.len(), 2, "只应包含投影字段: {v}");
+}
+
+#[tokio::test]
 async fn exec_step_captures_stdout_and_exit_code() {
     let steps = format!(
         "  - name: e1\n    command: {}\n",

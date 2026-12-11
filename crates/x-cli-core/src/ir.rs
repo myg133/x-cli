@@ -232,7 +232,7 @@ pub enum SchemaKind {
 /// - `"$input.xxx"`：引用工作流外部输入
 /// - `"$steps.<name>.response.body.<path>"`：引用上一步响应
 /// - 其他字符串：原样作为静态值
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Workflow {
     /// 工作流名称
     pub name: String,
@@ -242,12 +242,18 @@ pub struct Workflow {
     /// 外部输入参数列表
     #[serde(default)]
     pub inputs: Vec<WorkflowInput>,
+    /// 显式输出投影：key = 对外字段名，value = 引用表达式。
+    ///
+    /// 不写时沿用历史行为——返回最后一步的响应体。写了之后，tool 的返回值
+    /// 就是这张表解析出来的对象，字段名由你决定，不再依赖"最后一步"这种巧合。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outputs: BTreeMap<String, String>,
     /// 执行步骤（按拓扑序或数组顺序）
     pub steps: Vec<WorkflowStep>,
 }
 
 /// 工作流的外部输入参数。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkflowInput {
     /// 参数名
     pub name: String,
@@ -259,6 +265,24 @@ pub struct WorkflowInput {
     /// 默认值
     #[serde(default)]
     pub default: Option<serde_json::Value>,
+    /// 是否必填。不写时沿用历史语义：有 `default` 就非必填，否则必填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    /// 枚举取值（对应 MCP inputSchema 的 `enum`）
+    #[serde(rename = "enum", default, skip_serializing_if = "Option::is_none")]
+    pub r#enum: Option<Vec<String>>,
+    /// 额外的 JSON Schema 片段，原样并入 MCP 的 property 定义（必须是 object）。
+    ///
+    /// 用来表达 `type` 之外的约束，例如 `format` / `minimum` / `pattern`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<serde_json::Value>,
+}
+
+impl WorkflowInput {
+    /// 该输入是否必填（显式 `required` 优先，否则按有没有 `default` 推断）
+    pub fn is_required(&self) -> bool {
+        self.required.unwrap_or(self.default.is_none())
+    }
 }
 
 /// 工作流的一个步骤。

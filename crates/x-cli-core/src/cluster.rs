@@ -209,6 +209,9 @@ fn build_candidate(
                     r#type: json_type(prop),
                     description: prop.description.clone(),
                     default: None,
+                    required: None,
+                    r#enum: None,
+                    schema: None,
                 });
                 body.insert(name.clone(), format!("$input.{name}"));
             }
@@ -271,6 +274,13 @@ fn build_candidate(
                  请复核语义后确认 tool 名，并把本文件从 workflows/_candidates/ 移到 workflows/ 才会生效。"
             )),
             inputs,
+            // 显式投影：agent 只需看这两个字段，不用自己去 resut 里翻步骤
+            outputs: {
+                let mut m = BTreeMap::new();
+                m.insert("id".to_string(), format!("$steps.create.response.body.{id_field}"));
+                m.insert("result".to_string(), "$steps.read.response.body".to_string());
+                m
+            },
             steps: vec![create, read],
         },
         rationale,

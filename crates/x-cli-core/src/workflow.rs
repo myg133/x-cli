@@ -87,6 +87,17 @@ fn validate(w: &Workflow) -> Result<()> {
             }
         }
     }
+    // 校验 outputs 投影里的引用必须指向已定义的步骤
+    for (key, raw) in &w.outputs {
+        if let crate::ir::InputRef::StepOutput { step, .. } = crate::ir::InputRef::parse(raw) {
+            if !seen.contains(step.as_str()) {
+                return Err(Error::InvalidIr(format!(
+                    "workflow outputs `{key}` 引用了未定义的步骤 `{step}`"
+                )));
+            }
+        }
+    }
+
     // 校验 depends_on 引用
     for step in &w.steps {
         for dep in &step.depends_on {

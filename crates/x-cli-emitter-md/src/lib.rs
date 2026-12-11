@@ -960,21 +960,31 @@ fn render_workflow(wf: &Workflow, spec: &ApiSpec) -> String {
         s.push_str("| 名称 | 类型 | 必填 | 默认 | 说明 |\n");
         s.push_str("|---|---|---|---|---|\n");
         for input in &wf.inputs {
-            let required = if input.default.is_none() {
-                "✅"
-            } else {
-                "—"
-            };
+            let required = if input.is_required() { "✅" } else { "—" };
             let default = input
                 .default
                 .as_ref()
                 .map(|v| v.to_string())
                 .unwrap_or_else(|| "—".to_string());
             let desc = input.description.as_deref().unwrap_or("");
+            let mut extra = String::new();
+            if let Some(variants) = &input.r#enum {
+                extra.push_str(&format!("（可选值：{}）", variants.join(" / ")));
+            }
             s.push_str(&format!(
-                "| `{}` | `{}` | {} | {} | {} |\n",
-                input.name, input.r#type, required, default, desc
+                "| `{}` | `{}` | {} | {} | {}{} |\n",
+                input.name, input.r#type, required, default, desc, extra
             ));
+        }
+        s.push('\n');
+    }
+
+    // 输出投影
+    if !wf.outputs.is_empty() {
+        s.push_str("## 输出字段\n\n");
+        s.push_str("| 字段 | 来源 |\n|---|---|\n");
+        for (key, raw) in &wf.outputs {
+            s.push_str(&format!("| `{}` | `{}` |\n", key, raw));
         }
         s.push('\n');
     }

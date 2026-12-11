@@ -462,6 +462,7 @@ fn auto_generate_workflow(endpoint: &Endpoint) -> Workflow {
             r#type: schema_type_to_mcp(&p.schema.name).to_string(),
             description: p.description.clone(),
             default: None,
+            ..Default::default()
         });
     }
     // 如果有 request body，也加一个 input
@@ -473,6 +474,7 @@ fn auto_generate_workflow(endpoint: &Endpoint) -> Workflow {
                 r#type: "object".to_string(),
                 description: Some(format!("请求体（{}）", rb.schema.name)),
                 default: None,
+                ..Default::default()
             });
         }
     }
@@ -526,6 +528,7 @@ fn auto_generate_workflow(endpoint: &Endpoint) -> Workflow {
         name,
         description: Some(description),
         inputs,
+        outputs: BTreeMap::new(),
         steps: vec![step],
     }
 }

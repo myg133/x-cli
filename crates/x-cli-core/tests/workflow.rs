@@ -290,3 +290,88 @@ steps:
         "got: {msg}"
     );
 }
+
+// ───────────────────── 输入输出语义化 ─────────────────────
+
+#[test]
+fn rich_input_fields_parse_with_expected_required_semantics() {
+    let yaml = r#"
+name: rich-inputs
+inputs:
+  - name: mode
+    type: string
+    enum: ["fast", "slow"]
+    required: true
+  - name: note
+    type: string
+    schema:
+      maxLength: 20
+  - name: with_default
+    type: string
+    default: "x"
+steps:
+  - name: s1
+    endpoint: x__get__x
+"#;
+    let wf = parse_workflow_str(yaml).expect("应能解析");
+
+    let mode = &wf.inputs[0];
+    assert_eq!(
+        mode.r#enum.as_deref(),
+        Some(&["fast".to_string(), "slow".to_string()][..])
+    );
+    assert!(mode.is_required(), "显式 required: true 应生效");
+
+    let note = &wf.inputs[1];
+    assert_eq!(
+        note.schema
+            .as_ref()
+            .and_then(|s| s.get("maxLength"))
+            .and_then(|v| v.as_u64()),
+        Some(20)
+    );
+    assert!(note.is_required(), "没有 default 时默认必填");
+
+    let with_default = &wf.inputs[2];
+    assert!(
+        !with_default.is_required(),
+        "有 default 时默认非必填（历史语义）"
+    );
+}
+
+#[test]
+fn outputs_projection_parses() {
+    let yaml = r#"
+name: with-outputs
+steps:
+  - name: s1
+    endpoint: x__get__x
+outputs:
+  the_id: "$steps.s1.response.body.id"
+  static_note: "done"
+"#;
+    let wf = parse_workflow_str(yaml).expect("应能解析");
+    assert_eq!(
+        wf.outputs.get("the_id").map(String::as_str),
+        Some("$steps.s1.response.body.id")
+    );
+    assert_eq!(
+        wf.outputs.get("static_note").map(String::as_str),
+        Some("done")
+    );
+}
+
+#[test]
+fn outputs_referencing_unknown_step_is_rejected() {
+    let yaml = r#"
+name: bad-outputs
+steps:
+  - name: s1
+    endpoint: x__get__x
+outputs:
+  the_id: "$steps.ghost.response.body.id"
+"#;
+    let err = parse_workflow_str(yaml).expect_err("outputs 引用未知步骤应被拒绝");
+    let msg = err.to_string();
+    assert!(msg.contains("引用了未定义的步骤"), "got: {msg}");
+}
