@@ -82,7 +82,20 @@ cargo fmt --all -- --check             # CI 跑这个
 cargo clippy --workspace --all-targets # 当前 CI 是 warning-only
 ```
 
-CI 配置在 `.github/workflows/ci.yml`，矩阵 `ubuntu-latest` + `windows-latest` + `macos-latest`，job 步骤：fmt check → build → test → clippy（**阻塞**）→ 构建 release 二进制 → 上传 artifacts。`main` 分支 push 和 PR 都会触发；打 `v*` tag 时额外触发 npm 发布 + GitHub Release。env 里有 `RUSTFLAGS: -D warnings` —— **任何 warning 都会挂 CI**。
+CI 配置在 `.github/workflows/ci.yml`，`main` 分支 push 和 PR 都会触发；打 `v*` tag 时额外触发 npm 发布 + GitHub Release。
+
+job 构成：
+
+| job | 平台 | 何时跑 |
+|---|---|---|
+| `test` | ubuntu-latest + windows-latest | 每次 push / PR |
+| `test-macos` | macos-latest | 非 PR 事件（macOS runner 紧俏，PR 跳过）|
+| `audit` | ubuntu-latest | 每次跑，`cargo-deny check advisories`，当前 `continue-on-error` 仅提示 |
+| `publish-npm` / `create-release` | ubuntu-latest | 仅 `v*` tag |
+
+每个 test job 的步骤：fmt check → build → test → clippy（**阻塞**）→ 构建 release 二进制 → 上传 artifacts。env 里有 `RUSTFLAGS: -D warnings` —— **rustc / clippy warning 都会挂 CI**。
+
+> 不要用 `matrix` 写 job 级 `if`：`jobs.<job_id>.if` 在矩阵展开前求值，只接受 `github` / `needs` / `vars` / `inputs`，引用 `matrix` 会让整个 workflow 被判为无效（startup failure）。这也正是 macOS 单独拆成一个 job 的原因。
 
 ## Rust 构建规范（lint 门禁 + 防缓存膨胀）
 
