@@ -184,11 +184,48 @@ steps:
           - "$steps.detail_c.response.body"
 ```
 
+## 本地进程步骤（`command`）
+
+一个 workflow 的步骤除了调接口，也可以跑本机进程。两类步骤混在同一个 DAG 里，对外仍然只是一个 tool —— 这是把多步骤聚合成**原子能力**的方式。
+
+`endpoint` 与 `command` **二选一**：
+
+```yaml
+name: 采集并归档
+steps:
+  - name: fetch
+    endpoint: pet__get__pets
+  - name: archive
+    command: ["cp", "$input.target", "$steps.fetch.response.body.root"]
+    cwd: /tmp
+    timeout_secs: 30
+```
+
+字段：
+
+| 字段 | 说明 |
+|---|---|
+| `command` | 命令 + 参数**数组**，不经过 shell；元素可用 `$input.x` / `$steps.<n>.…` |
+| `cwd` | 工作目录 |
+| `env` | 追加环境变量（map） |
+| `timeout_secs` | 超时秒数，超时杀进程 |
+| `allow_failure` | `true` = 失败不终止 |
+
+输出引用：`$steps.<n>.exec.{exit_code,stdout,stderr}`；stdout 是合法 JSON 时还可用 `.exec.json.<path>`。
+
+注意：
+
+- 进程步骤**不能**写 `inputs`（HTTP 专用），校验会拒绝。
+- 命令用数组传，**不要**拼成一整个字符串去 `sh -c`——拼接容易被注入。
+- 需要 ssh / 远程执行时，就写成 `["ssh", "host", "..."]` 这样的数组；x-cli 不区分"本地/远程"，它只负责按数组执行。
+- **默认拒绝**：`x emit` 与 `x serve` 都必须显式加 `--allow-exec`，否则报错。这是有意为之：进程步骤能在运行 skill 的机器上执行任意命令。
+
 ## 失败行为
 
-- 任一 step 4xx/5xx → **整个 workflow 立即失败**，后续 step 不跑
-- 错误码 `-32011`，`data` 字段含 `step` / `endpoint` / `status` / `body`
-- 4xx body 想看细节：从 `error.data.body` 拿
+- 某步失败（HTTP 4xx/5xx 或进程非零退出）→ **整个 workflow 立即失败**，后续 step 不跑
+- 错误码 `-32011`，`data` 含 `step`，HTTP 步骤另有 `status` / `body`
+- **`data.steps` 里带回已完成的步骤**，agent 可以据此判断走到哪一步
+- 想让某步失败后继续：给它加 `allow_failure: true`；该步仍会出现在 `steps` 里，带 `failed: true` 与真实 `exit_code` / `stderr`
 - **没有 retry**（v0.1）。要等 v0.2 计划加
 
 ## 排错速查

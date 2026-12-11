@@ -986,11 +986,28 @@ fn render_workflow(wf: &Workflow, spec: &ApiSpec) -> String {
         if let Some(desc) = &step.description {
             s.push_str(&format!("> {desc}\n\n"));
         }
-        s.push_str(&format!(
-            "- endpoint: [`{}`](../endpoints/{}.md)\n",
-            step.endpoint,
-            url_encode_path(&sanitize_filename(&step.endpoint))
-        ));
+        match (&step.endpoint, &step.command) {
+            (Some(endpoint), _) => {
+                s.push_str(&format!(
+                    "- endpoint: [`{}`](../endpoints/{}.md)\n",
+                    endpoint,
+                    url_encode_path(&sanitize_filename(endpoint))
+                ));
+            }
+            (None, Some(command)) => {
+                s.push_str(&format!("- command: `{}`\n", command.join(" ")));
+                if let Some(cwd) = &step.cwd {
+                    s.push_str(&format!("- cwd: `{cwd}`\n"));
+                }
+                if let Some(secs) = step.timeout_secs {
+                    s.push_str(&format!("- timeout: {secs}s\n"));
+                }
+            }
+            (None, None) => {}
+        }
+        if step.allow_failure {
+            s.push_str("- allow_failure: true（失败不终止，后续步骤自行判断 exit_code）\n");
+        }
         // depends_on
         if step.depends_on.is_empty() {
             s.push_str("- depends_on: —\n");
@@ -1028,23 +1045,31 @@ fn render_workflow(wf: &Workflow, spec: &ApiSpec) -> String {
     // 给每个 step 写示例
     for (i, step) in wf.steps.iter().enumerate() {
         s.push_str(&format!("# Step {}: {}\n", i + 1, step.name));
-        s.push_str(&format!("resp_{} = call({:?}", step.name, step.endpoint));
-        // 给个 path_params 示例（不实际解析 $input，按字符串直接传）
-        if !step.inputs.path_params.is_empty() {
-            s.push_str(", path_params={");
-            for (k, v) in &step.inputs.path_params {
-                s.push_str(&format!("{:?}: {:?}, ", k, v));
+        if let Some(endpoint) = &step.endpoint {
+            s.push_str(&format!("resp_{} = call({:?}", step.name, endpoint));
+            // 给个 path_params 示例（不实际解析 $input，按字符串直接传）
+            if !step.inputs.path_params.is_empty() {
+                s.push_str(", path_params={");
+                for (k, v) in &step.inputs.path_params {
+                    s.push_str(&format!("{:?}: {:?}, ", k, v));
+                }
+                s.push('}');
             }
-            s.push('}');
-        }
-        if !step.inputs.body.is_empty() {
-            s.push_str(", body={");
-            for (k, v) in &step.inputs.body {
-                s.push_str(&format!("{:?}: {:?}, ", k, v));
+            if !step.inputs.body.is_empty() {
+                s.push_str(", body={");
+                for (k, v) in &step.inputs.body {
+                    s.push_str(&format!("{:?}: {:?}, ", k, v));
+                }
+                s.push('}');
             }
-            s.push('}');
+            s.push_str(")\n");
+        } else if let Some(command) = &step.command {
+            // 进程步骤不经过 JSON-RPC，示例里只留说明，避免给出不可运行代码
+            s.push_str(&format!(
+                "# 本地进程步骤（不经 JSON-RPC）：{}\n",
+                command.join(" ")
+            ));
         }
-        s.push_str(")\n");
         if i < wf.steps.len() - 1 {
             s.push('\n');
         }
@@ -1053,10 +1078,13 @@ fn render_workflow(wf: &Workflow, spec: &ApiSpec) -> String {
 
     // 隐含要求：endpoint 必须存在于 spec（用注释提示）
     for step in &wf.steps {
-        if !spec.endpoints.contains_key(&step.endpoint) {
+        let Some(endpoint) = &step.endpoint else {
+            continue;
+        };
+        if !spec.endpoints.contains_key(endpoint) {
             s.push_str(&format!(
                 "\n> ⚠️ 警告：step `{}` 引用的 endpoint `{}` 不在当前 OpenAPI 文档里。\n",
-                step.name, step.endpoint
+                step.name, endpoint
             ));
         }
     }

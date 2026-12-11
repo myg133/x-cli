@@ -507,7 +507,12 @@ fn auto_generate_workflow(endpoint: &Endpoint) -> Workflow {
     let step = WorkflowStep {
         name: "call".to_string(),
         description: None,
-        endpoint: endpoint.id.clone(),
+        endpoint: Some(endpoint.id.clone()),
+        command: None,
+        cwd: None,
+        env: BTreeMap::new(),
+        timeout_secs: None,
+        allow_failure: false,
         depends_on: vec![],
         inputs: StepInputs {
             path_params,

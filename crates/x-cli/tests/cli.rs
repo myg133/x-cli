@@ -20,6 +20,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_x");
 const PETSTORE: &str = include_str!("fixtures/petstore.yaml");
 const WORKFLOW_OK: &str = include_str!("fixtures/workflow-ok.yaml");
 const WORKFLOW_BAD_ENDPOINT: &str = include_str!("fixtures/workflow-bad-endpoint.yaml");
+const WORKFLOW_EXEC: &str = include_str!("fixtures/workflow-exec.yaml");
 
 /// 临时目录，离开作用域时自动清理。
 struct TempDir {
@@ -306,6 +307,100 @@ fn validate_rejects_workflow_with_unknown_endpoint() {
     assert!(
         err.contains("nope__get__missing"),
         "错误信息应指出缺失的 endpoint，实际：\n{err}"
+    );
+}
+
+// ─────────────────── 进程步骤的安全闸门（--allow-exec）───────────────────
+
+#[test]
+fn emit_rejects_exec_steps_without_allow_exec() {
+    let dir = TempDir::new("emit-exec-denied");
+    let spec = dir.write("petstore.yaml", PETSTORE);
+    let wf = dir.write("wf-exec.yaml", WORKFLOW_EXEC);
+    let out_dir = dir.join("out");
+
+    let out = run(&[
+        "emit",
+        as_str(&spec),
+        "--out",
+        as_str(&out_dir),
+        "--workflow",
+        as_str(&wf),
+        "--format",
+        "mcp",
+    ]);
+
+    assert!(
+        !out.status.success(),
+        "含本地进程步骤的 workflow 默认应被拒绝"
+    );
+    assert!(
+        stderr_of(&out).contains("--allow-exec"),
+        "错误信息应提示显式放行，实际：\n{}",
+        stderr_of(&out)
+    );
+}
+
+#[test]
+fn emit_accepts_exec_steps_with_allow_exec_and_writes_flag_into_server_config() {
+    let dir = TempDir::new("emit-exec-allowed");
+    let spec = dir.write("petstore.yaml", PETSTORE);
+    let wf = dir.write("wf-exec.yaml", WORKFLOW_EXEC);
+    let out_dir = dir.join("out");
+
+    let out = run(&[
+        "emit",
+        as_str(&spec),
+        "--out",
+        as_str(&out_dir),
+        "--workflow",
+        as_str(&wf),
+        "--format",
+        "mcp",
+        "--allow-exec",
+    ]);
+
+    assert!(out.status.success(), "stderr: {}", stderr_of(&out));
+
+    let server =
+        fs::read_to_string(out_dir.join("mcp-server.json")).expect("读 mcp-server.json 失败");
+    assert!(
+        server.contains("--allow-exec"),
+        "生成的服务器配置必须带上放行参数，否则启动会被拒绝：\n{server}"
+    );
+}
+
+#[test]
+fn serve_refuses_exec_workflow_without_allow_exec() {
+    // 先正常生成一个含进程步骤的 skill（带 --allow-exec），再用不带该参数的方式启动
+    let dir = TempDir::new("serve-exec-denied");
+    let spec = dir.write("petstore.yaml", PETSTORE);
+    let wf = dir.write("wf-exec.yaml", WORKFLOW_EXEC);
+    let out_dir = dir.join("out");
+
+    let emit = run(&[
+        "emit",
+        as_str(&spec),
+        "--out",
+        as_str(&out_dir),
+        "--workflow",
+        as_str(&wf),
+        "--format",
+        "markdown",
+        "--allow-exec",
+    ]);
+    assert!(emit.status.success(), "stderr: {}", stderr_of(&emit));
+
+    let serve = run(&["serve", "--skill", as_str(&out_dir)]);
+
+    assert!(
+        !serve.status.success(),
+        "未加 --allow-exec 时 serve 应拒绝启动"
+    );
+    assert!(
+        stderr_of(&serve).contains("--allow-exec"),
+        "错误信息应说明如何放行，实际：\n{}",
+        stderr_of(&serve)
     );
 }
 

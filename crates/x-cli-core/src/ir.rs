@@ -262,6 +262,13 @@ pub struct WorkflowInput {
 }
 
 /// 工作流的一个步骤。
+///
+/// 步骤有两类动作，**二选一**（由 `validate` 强制）：
+/// - HTTP：填 `endpoint`，调 `ApiSpec.endpoints` 里的接口
+/// - 进程：填 `command`，在本地直接执行一个程序（不经过 shell）
+///
+/// 两类步骤共享同一套依赖（`depends_on`）与输出引用（`$steps.<name>.…`），
+/// 因此可以把若干 HTTP 调用与本地命令聚合成一个原子能力，对外只暴露一个 MCP tool。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowStep {
     /// 步骤名称（在同一工作流内唯一）
@@ -269,16 +276,54 @@ pub struct WorkflowStep {
     /// 步骤描述（提示 agent 此步骤的作用）
     #[serde(default)]
     pub description: Option<String>,
-    /// endpoint id（来自 ApiSpec.endpoints）
-    pub endpoint: String,
+    /// endpoint id（来自 ApiSpec.endpoints）。与 `command` 互斥。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// 进程命令与参数数组（如 `["curl", "-L", "-o", "$input.out", "$input.url"]`）。
+    ///
+    /// **不经过 shell**：数组直接传给 execve，参数里的 `$input.x` / `$steps.y.…`
+    /// 会先被解析替换。与 `endpoint` 互斥。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+    /// 进程步骤的工作目录（相对路径按当前进程 cwd 解析）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// 进程步骤追加的环境变量
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// 进程步骤的超时（秒）。超时会被杀掉并标记为失败。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+    /// 该步骤失败时是否继续执行后续步骤（默认 `false` = 立即终止整个 workflow）。
+    ///
+    /// 设为 `true` 时失败信息仍会写进结果（含 exit_code / stderr），
+    /// 供下游步骤通过 `$steps.<name>.exec.exit_code` 判断。
+    #[serde(default)]
+    pub allow_failure: bool,
     /// 显式依赖：此 step 执行前必须先完成的 step 名字列表。
     /// 不写则按数组顺序隐式依赖前一个 step。
     /// 一旦有任何 step 写了 depends_on，所有 step 都按拓扑序执行。
     #[serde(default)]
     pub depends_on: Vec<String>,
-    /// 步骤输入参数
+    /// 步骤输入参数（仅 HTTP 步骤使用）
     #[serde(default)]
     pub inputs: StepInputs,
+}
+
+impl WorkflowStep {
+    /// 是否为一个 HTTP 步骤
+    pub fn is_http(&self) -> bool {
+        self.endpoint.is_some()
+    }
+
+    /// 步骤种类标签（`http` / `exec`），用于结果与文档渲染
+    pub fn kind(&self) -> &'static str {
+        if self.is_http() {
+            "http"
+        } else {
+            "exec"
+        }
+    }
 }
 
 /// 步骤的输入参数。所有 value 在 YAML 里都写成字符串，
@@ -297,6 +342,16 @@ pub struct StepInputs {
     /// 请求体参数
     #[serde(default)]
     pub body: BTreeMap<String, String>,
+}
+
+impl StepInputs {
+    /// 是否设置了任何 HTTP 专用输入（进程步骤不允许）
+    pub fn has_any(&self) -> bool {
+        !self.path_params.is_empty()
+            || !self.query.is_empty()
+            || !self.headers.is_empty()
+            || !self.body.is_empty()
+    }
 }
 
 /// 一个 input 引用（解析后的形态）。

@@ -124,7 +124,18 @@ impl McpEmitter {
             }
             .into(),
             command: "x".into(),
-            args: vec!["serve".into(), "--mcp".into(), "--skill".into(), ".".into()],
+            args: {
+                let mut args: Vec<String> =
+                    vec!["serve".into(), "--mcp".into(), "--skill".into(), ".".into()];
+                // workflow 里含进程步骤时补上放行参数，否则照这份配置启动会被默认拒绝
+                if all_workflows
+                    .values()
+                    .any(|w| w.steps.iter().any(|s| s.command.is_some()))
+                {
+                    args.push("--allow-exec".into());
+                }
+                args
+            },
         };
         let mcp_server_json =
             serde_json::to_string_pretty(&mcp_server).context("序列化 mcp-server.json")?;
@@ -136,6 +147,22 @@ impl McpEmitter {
         std::fs::create_dir_all(&cache_dir).context("创建 .x-cli 目录")?;
         let ir_json = serde_json::to_string_pretty(spec).context("序列化 ir.json")?;
         std::fs::write(cache_dir.join("ir.json"), &ir_json).context("写 ir.json")?;
+
+        // 写 workflows/<name>.yaml —— `x serve` 启动时按文件加载 workflow。
+        // 只写用户定义的 workflow：透传（pass-through）那些 serve 会用 ApiSpec 重新生成。
+        // 缺了这些文件，tools/list 里列出的 workflow 在 tools/call 时会报 workflow not found。
+        if !workflows.is_empty() {
+            let wf_dir = out_dir.join("workflows");
+            std::fs::create_dir_all(&wf_dir).context("创建 workflows 目录")?;
+            for wf in workflows {
+                let yaml = serde_yaml::to_string(wf).context("序列化 workflow yaml")?;
+                std::fs::write(
+                    wf_dir.join(format!("{}.yaml", sanitize_filename(&wf.name))),
+                    yaml,
+                )
+                .context("写 workflow yaml")?;
+            }
+        }
 
         // 写 .x-cli/cli.json（如果提供了 CliSpec）
         if let Some(cs) = cli_spec {
@@ -320,7 +347,12 @@ fn auto_generate_workflow(endpoint: &Endpoint) -> Workflow {
     let step = WorkflowStep {
         name: "call".to_string(),
         description: None,
-        endpoint: endpoint.id.clone(),
+        endpoint: Some(endpoint.id.clone()),
+        command: None,
+        cwd: None,
+        env: BTreeMap::new(),
+        timeout_secs: None,
+        allow_failure: false,
         depends_on: vec![],
         inputs: StepInputs {
             path_params,
@@ -341,6 +373,11 @@ fn auto_generate_workflow(endpoint: &Endpoint) -> Workflow {
 // ── 辅助函数 ──
 
 /// 构建参数 flag/position 的描述信息。
+/// 把名字里文件系统不安全的字符替换成 `_`（与 markdown emitter 保持一致）
+fn sanitize_filename(s: &str) -> String {
+    s.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_")
+}
+
 fn build_arg_flag_info(arg: &CliArg) -> String {
     let mut desc = arg.description.clone().unwrap_or_default();
     if let Some(ref f) = arg.flag {
@@ -562,6 +599,26 @@ tools:
     }
 
     #[test]
+    fn emit_mcp_writes_workflow_yaml_for_serve() {
+        // 回归用：`x serve` 只从 <skill>/workflows/*.yaml 加载用户 workflow。
+        // 之前 mcp 发射器没写这些文件，导致 tools/list 列出的 workflow 在
+        // tools/call 时报 workflow not found。
+        let dir = tempfile::tempdir().unwrap();
+        let spec = sample_api_spec();
+        let workflows = sample_workflows();
+
+        McpEmitter::emit_mcp(&spec, &workflows, None, dir.path()).unwrap();
+
+        for wf in &workflows {
+            let path = dir
+                .path()
+                .join("workflows")
+                .join(format!("{}.yaml", sanitize_filename(&wf.name)));
+            assert!(path.exists(), "缺少 workflow yaml: {}", path.display());
+        }
+    }
+
+    #[test]
     fn auto_generated_workflow_tools() {
         let spec = sample_api_spec();
         let workflows = sample_workflows();
@@ -581,7 +638,10 @@ tools:
             .unwrap()
             .contains("GET /pets"));
         assert_eq!(get_pets.steps.len(), 1);
-        assert_eq!(get_pets.steps[0].endpoint, "test__get__pets");
+        assert_eq!(
+            get_pets.steps[0].endpoint.as_deref(),
+            Some("test__get__pets")
+        );
 
         let create_pet = all.get("创建宠物").unwrap();
         assert!(create_pet
@@ -590,7 +650,10 @@ tools:
             .unwrap()
             .contains("POST /pets"));
         assert_eq!(create_pet.steps.len(), 1);
-        assert_eq!(create_pet.steps[0].endpoint, "test__post__pets");
+        assert_eq!(
+            create_pet.steps[0].endpoint.as_deref(),
+            Some("test__post__pets")
+        );
         // 有 name 参数
         assert!(create_pet.inputs.iter().any(|i| i.name == "name"));
         // 有 body 参数

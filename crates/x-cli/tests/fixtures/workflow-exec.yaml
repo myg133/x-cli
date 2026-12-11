@@ -1,0 +1,11 @@
+name: 本地进程演示
+description: |
+  反向用例：workflow 里含本地进程步骤（command）。
+  emit 与 serve 默认都应拒绝执行这类步骤，除非显式加 --allow-exec。
+inputs:
+  - name: msg
+    type: string
+    default: "hi"
+steps:
+  - name: say
+    command: ["echo", "$input.msg"]

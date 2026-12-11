@@ -81,6 +81,11 @@ enum Cmd {
         /// 输出格式
         #[arg(long, value_enum, default_value_t = SkillFormatArg::Markdown)]
         format: SkillFormatArg,
+        /// 允许 workflow 使用本地进程步骤（command）
+        ///
+        /// 进程步骤让生成的 skill 具备执行本机命令的能力，属于高危能力，默认拒绝。
+        #[arg(long)]
+        allow_exec: bool,
     },
     /// 启动 stdio JSON-RPC / MCP 服务
     Serve {
@@ -100,6 +105,9 @@ enum Cmd {
         /// 例：--auth-header "X-API-Key=xxx" --auth-header "X-Tenant=acme"
         #[arg(long, value_name = "KEY=VALUE")]
         auth_header: Vec<String>,
+        /// 允许执行 workflow 里的本地进程步骤（command）。默认拒绝。
+        #[arg(long)]
+        allow_exec: bool,
     },
     /// 验证 workflow.yaml 语法和与 OpenAPI 的对齐
     Validate {
@@ -131,14 +139,16 @@ async fn main() -> Result<()> {
             workflow,
             cli_tools,
             format,
-        } => cmd_emit(openapi, out, workflow, cli_tools, format).await,
+            allow_exec,
+        } => cmd_emit(openapi, out, workflow, cli_tools, format, allow_exec).await,
         Cmd::Serve {
             skill,
             mcp,
             base_url,
             auth_bearer,
             auth_header,
-        } => cmd_serve(skill, mcp, base_url, auth_bearer, auth_header).await,
+            allow_exec,
+        } => cmd_serve(skill, mcp, base_url, auth_bearer, auth_header, allow_exec).await,
         Cmd::Validate { workflow, openapi } => cmd_validate(workflow, openapi),
     }
 }
@@ -160,10 +170,18 @@ fn cmd_validate(workflow_path: PathBuf, openapi_path: PathBuf) -> Result<()> {
         workflow
             .steps
             .iter()
-            .map(|s| &s.endpoint)
+            .filter_map(|s| s.endpoint.as_deref())
             .collect::<std::collections::HashSet<_>>()
             .len()
     );
+    let exec_steps = workflow
+        .steps
+        .iter()
+        .filter(|s| s.command.is_some())
+        .count();
+    if exec_steps > 0 {
+        println!("  - 本地进程步骤: {exec_steps}");
+    }
     if !workflow.inputs.is_empty() {
         println!(
             "  - inputs: {}",
@@ -191,6 +209,7 @@ async fn cmd_emit(
     workflows: Vec<PathBuf>,
     cli_tools: Option<PathBuf>,
     format: SkillFormatArg,
+    allow_exec: bool,
 ) -> Result<()> {
     let spec = parse_openapi(&openapi).context("parse openapi")?;
     std::fs::create_dir_all(&out).context("create out dir")?;
@@ -201,15 +220,32 @@ async fn cmd_emit(
         let wf = parse_workflow(wf_path)
             .with_context(|| format!("parse workflow {}", wf_path.display()))?;
         for step in &wf.steps {
-            if !spec.endpoints.contains_key(&step.endpoint) {
+            let Some(endpoint) = &step.endpoint else {
+                continue;
+            };
+            if !spec.endpoints.contains_key(endpoint) {
                 anyhow::bail!(
                     "workflow `{}` 引用了不存在的 endpoint `{}`",
                     wf.name,
-                    step.endpoint
+                    endpoint
                 );
             }
         }
         parsed_workflows.push(wf);
+    }
+
+    // 进程步骤能让 skill 执行本机命令，属于高危能力：默认拒绝，需显式 opt-in
+    if !allow_exec {
+        if let Some(name) = parsed_workflows
+            .iter()
+            .find(|w| w.steps.iter().any(|s| s.command.is_some()))
+            .map(|w| w.name.clone())
+        {
+            anyhow::bail!(
+                "workflow `{name}` 含本地进程步骤（command）。\
+                 这类步骤可在运行 skill 的机器上执行任意命令，需显式加 --allow-exec 才会生成"
+            );
+        }
     }
 
     // 解析 CLI 工具（如果提供了）
@@ -273,6 +309,7 @@ async fn cmd_serve(
     base_url_override: Option<String>,
     auth_bearer: Vec<String>,
     auth_header: Vec<String>,
+    allow_exec: bool,
 ) -> Result<()> {
     let ir_path = skill.join(".x-cli").join("ir.json");
     let raw =
@@ -283,6 +320,20 @@ async fn cmd_serve(
     let workflows = load_workflows(&skill).context("load workflows")?;
     if !workflows.is_empty() {
         println!("✓ 加载 {} 个工作流", workflows.len());
+    }
+
+    // 默认拒绝执行进程步骤：skill 目录可能来自外部，静默执行本机命令风险太高
+    if !allow_exec {
+        if let Some(name) = workflows
+            .values()
+            .find(|w| w.steps.iter().any(|s| s.command.is_some()))
+            .map(|w| w.name.clone())
+        {
+            anyhow::bail!(
+                "workflow `{name}` 含本地进程步骤，但启动时未加 --allow-exec。\
+                 确认该 skill 可信后，用 `x serve --skill ... --allow-exec` 显式放行"
+            );
+        }
     }
 
     // MCP 模式下，尝试加载 cli.json

@@ -73,9 +73,10 @@ echo '{"jsonrpc":"2.0","id":1,"method":"call","params":{
 | 命令 | 作用 |
 |---|---|
 | `x parse <openapi>` | 解析 OpenAPI 并打印 IR（debug 用） |
-| `x emit <openapi> --out DIR [--workflow wf.yaml]... [--format markdown\|anthropic\|openai\|mcp] [--cli-tools cli.yaml]` | 生成 skill 目录 |
+| `x emit <openapi> --out DIR [--workflow wf.yaml]... [--format markdown\|anthropic\|openai\|mcp] [--cli-tools cli.yaml] [--allow-exec]` | 生成 skill 目录 |
 | `x serve --skill DIR [--base-url URL]` | 启动 stdio JSON-RPC 服务 |
 | `x serve --skill DIR --mcp` | 启动 stdio MCP 服务（已实现） |
+| `x serve --skill DIR --allow-exec` | 允许执行 workflow 里的本地进程步骤（默认拒绝）|
 | `x validate --workflow wf.yaml --openapi spec.yaml` | 校验 workflow 语法与 endpoint 引用（emit 前跑一次，能提前暴露错误）|
 
 > 规划中：HTTP Streamable MCP（`x serve --mcp --http :8080`）**尚未实现** —— `serve` 目前只有 stdio 传输，没有 `--http` 参数。
@@ -255,6 +256,48 @@ steps:
 - 未知引用 → 拒绝
 - 自依赖 → 拒绝
 - 环 → 拒绝
+
+### 本地进程步骤（exec）
+
+一个 workflow 的步骤**不只调接口**，也可以直接跑本机进程。两类步骤在同一个 DAG 里混用，对外仍然只暴露一个 tool —— 这就是把"多个步骤"聚合成一个原子能力的方式。
+
+步骤里的 `endpoint` 与 `command` **二选一**：
+
+```yaml
+name: 采集并归档
+description: 先调接口拿清单，再用本机命令落盘
+steps:
+  - name: fetch
+    endpoint: pet__get__pets
+  - name: archive
+    command: ["cp", "$input.target", "$steps.fetch.response.body.root"]
+    cwd: /tmp
+    timeout_secs: 30
+    allow_failure: false
+```
+
+可用的步骤字段：
+
+| 字段 | 说明 |
+|---|---|
+| `command` | 命令 + 参数**数组**，不经过 shell（避免拼接注入）；元素里可用 `$input.x` / `$steps.<name>.…` |
+| `cwd` | 工作目录 |
+| `env` | 追加环境变量（map） |
+| `timeout_secs` | 超时秒数，超时会杀掉子进程 |
+| `allow_failure` | `true` = 该步骤失败不终止，失败信息仍写进结果 |
+
+进程步骤的输出用 `exec` 信封引用：
+
+| 引用 | 含义 |
+|---|---|
+| `$steps.<name>.exec.exit_code` | 退出码 |
+| `$steps.<name>.exec.stdout` | 标准输出 |
+| `$steps.<name>.exec.stderr` | 标准错误 |
+| `$steps.<name>.exec.json.<path>` | stdout 是合法 JSON 时，按路径取值 |
+
+> **安全**：进程步骤能在运行 skill 的机器上执行任意命令，所以默认**拒绝**。必须显式加 `--allow-exec` 才会生成（`x emit`）和启动（`x serve`）；带进程步骤的 skill，`mcp-server.json` 里会自动带上该参数。
+
+执行结果里每一步都带 `kind`（`http` / `exec`）与 `failed` 标记；某一步失败时，错误的 `data.steps` 会带回**已完成步骤**，便于 agent 判断进度。
 
 ---
 

@@ -632,3 +632,183 @@ steps:
         "custom header X-API-Key should be sent: {body:?}"
     );
 }
+
+// ─────────────────────── 进程步骤（kind: exec）───────────────────────
+//
+// 全部用系统自带的 echo / exit 构造，跨平台可跑，不依赖任何示例业务场景。
+
+#[cfg(windows)]
+fn echo_args(parts: &[&str]) -> Vec<String> {
+    let mut v = vec!["cmd".to_string(), "/C".to_string(), "echo".to_string()];
+    v.extend(parts.iter().map(|s| s.to_string()));
+    v
+}
+
+#[cfg(not(windows))]
+fn echo_args(parts: &[&str]) -> Vec<String> {
+    let mut v = vec!["echo".to_string()];
+    v.extend(parts.iter().map(|s| s.to_string()));
+    v
+}
+
+#[cfg(windows)]
+fn fail_args(code: i32) -> Vec<String> {
+    vec!["cmd".to_string(), "/C".to_string(), format!("exit {code}")]
+}
+
+#[cfg(not(windows))]
+fn fail_args(code: i32) -> Vec<String> {
+    vec!["sh".to_string(), "-c".to_string(), format!("exit {code}")]
+}
+
+/// 把参数数组渲染成 YAML 流式序列，例如 `["echo", "hi"]`
+fn yaml_seq(parts: &[String]) -> String {
+    let items: Vec<String> = parts.iter().map(|p| format!("{p:?}")).collect();
+    format!("[{}]", items.join(", "))
+}
+
+fn exec_workflow(name: &str, steps_yaml: &str) -> BTreeMap<String, Arc<Workflow>> {
+    let yaml = format!("name: {name}\nsteps:\n{steps_yaml}");
+    let wf = workflow(&yaml);
+    let mut m = BTreeMap::new();
+    m.insert(name.to_string(), wf);
+    m
+}
+
+fn run_req(name: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"workflow.run","params":{{"workflow":"{name}","inputs":{{}}}}}}"#
+    )
+}
+
+#[tokio::test]
+async fn exec_step_captures_stdout_and_exit_code() {
+    let steps = format!(
+        "  - name: e1\n    command: {}\n",
+        yaml_seq(&echo_args(&["hello"]))
+    );
+    let wfs = exec_workflow("exec-basic", &steps);
+    let spec = spec_with_base("http://127.0.0.1:1");
+
+    let lines = run_rpc(spec, wfs, &run_req("exec-basic")).await;
+    let v: serde_json::Value = serde_json::from_str(&lines[0]).expect("json");
+
+    let step = &v["result"]["steps"][0];
+    assert_eq!(step["kind"], "exec", "step: {step}");
+    assert_eq!(step["exit_code"], 0, "step: {step}");
+    assert!(
+        step["stdout"].as_str().unwrap_or("").contains("hello"),
+        "stdout should contain echo output: {step}"
+    );
+    assert_eq!(step["failed"], false, "step: {step}");
+}
+
+#[tokio::test]
+async fn exec_step_output_is_referencable_by_next_step() {
+    // e2 的参数里引用 e1 的 stdout，是"多步聚合"最基本的数据流
+    let steps = format!(
+        "  - name: e1\n    command: {}\n  - name: e2\n    depends_on: [e1]\n    command: {}\n",
+        yaml_seq(&echo_args(&["hello"])),
+        yaml_seq(&echo_args(&["$steps.e1.exec.stdout"])),
+    );
+    let wfs = exec_workflow("exec-chain", &steps);
+    let spec = spec_with_base("http://127.0.0.1:1");
+
+    let lines = run_rpc(spec, wfs, &run_req("exec-chain")).await;
+    let v: serde_json::Value = serde_json::from_str(&lines[0]).expect("json");
+
+    let steps = v["result"]["steps"].as_array().expect("steps");
+    assert_eq!(steps.len(), 2, "两个步骤都应执行: {v}");
+    assert!(
+        steps[1]["stdout"].as_str().unwrap_or("").contains("hello"),
+        "第二步应当拿到第一步的 stdout: {}",
+        steps[1]
+    );
+}
+
+#[tokio::test]
+async fn http_and_exec_steps_can_be_mixed_in_one_workflow() {
+    // "原子能力"的核心用例：一个 workflow 里既有 HTTP 调用又有本地进程，
+    // 进程步骤引用 HTTP 响应里的 JSON 字段。
+    let (base, _handle) = spawn_local_server(r#"{"a":1}"#.to_string()).await;
+
+    let yaml = format!(
+        r#"
+name: mixed-capability
+steps:
+  - name: h1
+    endpoint: echo__get__anything_path
+    inputs:
+      path_params:
+        path: "demo"
+  - name: e2
+    command: {}
+"#,
+        yaml_seq(&echo_args(&["$steps.h1.response.body.a"])),
+    );
+
+    let wf = workflow(&yaml);
+    let mut wfs = BTreeMap::new();
+    wfs.insert(wf.name.clone(), wf.clone());
+
+    let req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"workflow.run","params":{{"workflow":{:?},"inputs":{{}}}}}}"#,
+        wf.name
+    );
+    let resp = run_rpc(spec_with_base(&base), wfs, &req).await;
+    let v: serde_json::Value = serde_json::from_str(&resp[0]).expect("parse resp");
+
+    let steps = v["result"]["steps"]
+        .as_array()
+        .unwrap_or_else(|| panic!("响应里没有 steps: {v}"));
+    assert_eq!(steps.len(), 2, "应执行 HTTP + 进程两步: {v}");
+    assert_eq!(steps[0]["kind"], "http", "{v}");
+    assert_eq!(steps[1]["kind"], "exec", "{v}");
+    assert_eq!(steps[0]["body"]["a"], 1, "HTTP 步骤应带回 JSON: {v}");
+    assert!(
+        steps[1]["stdout"].as_str().unwrap_or("").contains('1'),
+        "进程步骤应引用到 HTTP 响应里的 a: {}",
+        steps[1]
+    );
+}
+
+#[tokio::test]
+async fn exec_step_failure_returns_step_failed_with_partial_steps() {
+    let steps = format!("  - name: e1\n    command: {}\n", yaml_seq(&fail_args(3)));
+    let wfs = exec_workflow("exec-fail", &steps);
+    let spec = spec_with_base("http://127.0.0.1:1");
+
+    let lines = run_rpc(spec, wfs, &run_req("exec-fail")).await;
+    let v: serde_json::Value = serde_json::from_str(&lines[0]).expect("json");
+
+    assert_eq!(
+        v["error"]["code"], -32011,
+        "非零退出码应报 workflow step failed: {v}"
+    );
+    // 失败也要带回已完成步骤，agent 才能判断走到哪一步
+    let steps = v["error"]["data"]["steps"]
+        .as_array()
+        .expect("error.data.steps");
+    assert_eq!(steps.len(), 1, "应保留失败步骤: {v}");
+    assert_eq!(steps[0]["exit_code"], 3, "应记录真实退出码: {v}");
+}
+
+#[tokio::test]
+async fn exec_step_allow_failure_continues_and_keeps_failure_record() {
+    let steps = format!(
+        "  - name: e1\n    allow_failure: true\n    command: {}\n  - name: e2\n    depends_on: [e1]\n    command: {}\n",
+        yaml_seq(&fail_args(3)),
+        yaml_seq(&echo_args(&["done"])),
+    );
+    let wfs = exec_workflow("exec-allow-failure", &steps);
+    let spec = spec_with_base("http://127.0.0.1:1");
+
+    let lines = run_rpc(spec, wfs, &run_req("exec-allow-failure")).await;
+    let v: serde_json::Value = serde_json::from_str(&lines[0]).expect("json");
+
+    let steps = v["result"]["steps"].as_array().expect("steps");
+    assert_eq!(steps.len(), 2, "allow_failure 后应继续执行: {v}");
+    assert_eq!(steps[0]["failed"], true, "失败记录必须保留: {v}");
+    assert_eq!(steps[0]["exit_code"], 3, "应保留退出码: {v}");
+    assert_eq!(steps[1]["failed"], false, "后续步骤应正常执行: {v}");
+}

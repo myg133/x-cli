@@ -34,12 +34,58 @@ fn validate(w: &Workflow) -> Result<()> {
             )));
         }
     }
+    // 校验步骤动作：HTTP（endpoint）与进程（command）二选一
+    for step in &w.steps {
+        match (&step.endpoint, &step.command) {
+            (Some(_), Some(_)) => {
+                return Err(Error::InvalidIr(format!(
+                    "step `{}` 不能同时设置 endpoint 与 command",
+                    step.name
+                )))
+            }
+            (None, None) => {
+                return Err(Error::InvalidIr(format!(
+                    "step `{}` 必须设置 endpoint（HTTP）或 command（本地进程）之一",
+                    step.name
+                )))
+            }
+            _ => {}
+        }
+
+        if let Some(cmd) = &step.command {
+            if cmd.is_empty() || cmd[0].trim().is_empty() {
+                return Err(Error::InvalidIr(format!(
+                    "step `{}` 的 command 不能为空",
+                    step.name
+                )));
+            }
+            if step.inputs.has_any() {
+                return Err(Error::InvalidIr(format!(
+                    "step `{}` 是进程步骤，不支持 inputs；请在 command 数组里直接用 $input.x / $steps.<name>.… 引用",
+                    step.name
+                )));
+            }
+            if matches!(step.timeout_secs, Some(0)) {
+                return Err(Error::InvalidIr(format!(
+                    "step `{}` 的 timeout_secs 必须大于 0",
+                    step.name
+                )));
+            }
+        }
+    }
+
     // 校验 $steps.<name> 引用
     for step in &w.steps {
         check_refs(&step.inputs.path_params, &seen, &step.name)?;
         check_refs(&step.inputs.query, &seen, &step.name)?;
         check_refs(&step.inputs.headers, &seen, &step.name)?;
         check_refs(&step.inputs.body, &seen, &step.name)?;
+        // 进程步骤的引用写在 command 数组里，同样要校验，否则只能等运行时才暴露拼写错误
+        if let Some(cmd) = &step.command {
+            for (idx, raw) in cmd.iter().enumerate() {
+                check_ref_value(raw, &seen, &step.name, &format!("command[{idx}]"))?;
+            }
+        }
     }
     // 校验 depends_on 引用
     for step in &w.steps {
@@ -68,15 +114,26 @@ fn check_refs(
     seen: &std::collections::HashSet<&str>,
     step_name: &str,
 ) -> Result<()> {
-    use crate::ir::InputRef;
     for (k, v) in map {
-        if let InputRef::StepOutput { step, .. } = InputRef::parse(v) {
-            if !seen.contains(step.as_str()) {
-                return Err(Error::InvalidIr(format!(
-                    "step `{}` references unknown step `{}` (field {})",
-                    step_name, step, k
-                )));
-            }
+        check_ref_value(v, seen, step_name, k)?;
+    }
+    Ok(())
+}
+
+/// 校验单个字符串里的 `$steps.<name>` 引用指向已定义的步骤
+fn check_ref_value(
+    raw: &str,
+    seen: &std::collections::HashSet<&str>,
+    step_name: &str,
+    field: &str,
+) -> Result<()> {
+    use crate::ir::InputRef;
+    if let InputRef::StepOutput { step, .. } = InputRef::parse(raw) {
+        if !seen.contains(step.as_str()) {
+            return Err(Error::InvalidIr(format!(
+                "step `{}` references unknown step `{}` (field {})",
+                step_name, step, field
+            )));
         }
     }
     Ok(())
@@ -92,13 +149,16 @@ pub fn validate_with_spec(w: &Workflow, spec: &crate::ir::ApiSpec) -> Result<()>
     // 先做标准校验
     validate(w)?;
 
-    // 校验 endpoint id 存在
+    // 校验 endpoint id 存在（进程步骤跳过）
     for step in &w.steps {
-        if !spec.endpoints.contains_key(&step.endpoint) {
+        let Some(endpoint) = &step.endpoint else {
+            continue;
+        };
+        if !spec.endpoints.contains_key(endpoint) {
             return Err(Error::InvalidIr(format!(
                 "step `{}` 引用了不存在的 endpoint `{}`\n可用 endpoint: {:?}",
                 step.name,
-                step.endpoint,
+                endpoint,
                 spec.endpoints.keys().collect::<Vec<_>>()
             )));
         }

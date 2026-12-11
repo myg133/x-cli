@@ -193,3 +193,100 @@ steps:
 "#;
     parse_workflow_str(yaml).expect("should parse (implicit order)");
 }
+
+// ───────────────────── 进程步骤（command）的校验 ─────────────────────
+
+#[test]
+fn exec_step_parses_and_defaults() {
+    let yaml = r#"
+name: exec-ok
+steps:
+  - name: run
+    command: ["rustc", "--version"]
+    allow_failure: true
+"#;
+    let wf = parse_workflow_str(yaml).expect("exec 步骤应能解析");
+    let step = &wf.steps[0];
+    assert_eq!(step.kind(), "exec");
+    assert!(!step.is_http());
+    assert_eq!(
+        step.command.as_deref(),
+        Some(&["rustc".to_string(), "--version".to_string()][..])
+    );
+    assert!(step.allow_failure);
+    assert_eq!(step.timeout_secs, None);
+}
+
+#[test]
+fn step_with_both_endpoint_and_command_is_rejected() {
+    let yaml = r#"
+name: both
+steps:
+  - name: bad
+    endpoint: x__get__x
+    command: ["echo", "hi"]
+"#;
+    let err = parse_workflow_str(yaml).expect_err("不允许同时设置 endpoint 与 command");
+    let msg = err.to_string();
+    assert!(msg.contains("不能同时设置"), "got: {msg}");
+}
+
+#[test]
+fn step_without_action_is_rejected() {
+    let yaml = r#"
+name: neither
+steps:
+  - name: bad
+    inputs:
+      body:
+        a: "b"
+"#;
+    let err = parse_workflow_str(yaml).expect_err("必须设置 endpoint 或 command");
+    let msg = err.to_string();
+    assert!(msg.contains("必须设置"), "got: {msg}");
+}
+
+#[test]
+fn exec_step_rejects_http_inputs() {
+    let yaml = r#"
+name: exec-with-inputs
+steps:
+  - name: bad
+    command: ["echo", "hi"]
+    inputs:
+      query:
+        a: "b"
+"#;
+    let err = parse_workflow_str(yaml).expect_err("进程步骤不支持 inputs");
+    let msg = err.to_string();
+    assert!(msg.contains("不支持 inputs"), "got: {msg}");
+}
+
+#[test]
+fn exec_step_rejects_empty_command() {
+    let yaml = r#"
+name: empty-cmd
+steps:
+  - name: bad
+    command: []
+"#;
+    let err = parse_workflow_str(yaml).expect_err("command 不能为空");
+    let msg = err.to_string();
+    assert!(msg.contains("command 不能为空"), "got: {msg}");
+}
+
+#[test]
+fn exec_step_rejects_unknown_step_reference_in_command() {
+    let yaml = r#"
+name: bad-ref
+steps:
+  - name: a
+    command: ["echo", "$steps.ghost.exec.stdout"]
+"#;
+    let err = parse_workflow_str(yaml).expect_err("command 里的未知步骤引用应被拒绝");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("unknown step `ghost`") || msg.contains("ghost"),
+        "got: {msg}"
+    );
+}

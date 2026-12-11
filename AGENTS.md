@@ -203,6 +203,23 @@ job 构成：
 4. 至少 1 正向 + 1 反向测试。
 5. README workflow 章节 + `EXAMPLE.md` 同步。
 
+### workflow 步骤有两类动作（新增动作类型时必读）
+
+`WorkflowStep` 的 `endpoint`（HTTP）与 `command`（本地进程）**二选一**：
+
+| 动作 | 字段 | 输出信封 |
+|---|---|---|
+| HTTP | `endpoint` + `inputs` | `$steps.<n>.response.{status,body}` |
+| 进程 | `command` / `cwd` / `env` / `timeout_secs` | `$steps.<n>.exec.{exit_code,stdout,stderr,json}` |
+
+注意：
+
+- `command` 是**参数数组**，不经过 shell；元素里可用 `$input.x` / `$steps.<n>.…`，`workflow.rs` 会校验引用。
+- 进程步骤**不能**写 `inputs`（HTTP 专用），校验会拒绝。
+- `allow_failure: true` 的步骤失败后继续执行，但**必须**仍出现在结果的 `steps` 里（带 `failed` / `exit_code` / `stderr`），否则等于隐藏故障。
+- 失败时 `error.data` 保持向后兼容：HTTP 步骤仍带 `status` / `body`，另外追加 `steps`（已完成步骤明细）。
+- **进程步骤是高危能力**：`x emit` 与 `x serve` 都默认拒绝，必须显式 `--allow-exec`。新增任何"能执行本机命令"的能力时，沿用这个默认拒绝的闸门，不要绕过。
+
 ### 加新 CLI 子命令
 
 1. `x-cli/src/main.rs` 的 `Cmd` enum 加变体 + `#[arg(...)]`。

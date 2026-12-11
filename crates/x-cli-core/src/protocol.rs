@@ -145,12 +145,29 @@ pub struct WorkflowRunResult {
 pub struct WorkflowStepResult {
     /// 步骤名称
     pub name: String,
-    /// endpoint id
-    pub endpoint: String,
-    /// HTTP 状态码
+    /// 步骤种类：`http` 或 `exec`
+    pub kind: String,
+    /// endpoint id（`exec` 步骤没有）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// HTTP 状态码（`exec` 步骤为 0）
+    #[serde(default)]
     pub status: u16,
-    /// 响应体
+    /// HTTP 响应体；`exec` 步骤若 stdout 是合法 JSON，则为解析后的值
+    #[serde(default)]
     pub body: Value,
+    /// 进程退出码（`exec` 步骤）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// 进程 stdout（`exec` 步骤）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout: Option<String>,
+    /// 进程 stderr（`exec` 步骤）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr: Option<String>,
+    /// 该步骤是否失败（`allow_failure: true` 时仍会保留在结果里）
+    #[serde(default)]
+    pub failed: bool,
 }
 
 /// 标准 JSON-RPC 错误码（JSON-RPC 2.0 规范 + x-cli 扩展）。
