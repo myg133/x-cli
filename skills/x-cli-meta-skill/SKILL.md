@@ -609,6 +609,8 @@ echo '{"jsonrpc":"2.0","id":3,"method":"workflow.run","params":{
 | `references/workflow-patterns.md` | **写 workflow 前必读**——语法、依赖、引用语法 |
 | `references/troubleshooting.md` | 验证失败 / 401 / endpoint 找不到时 |
 | `references/scope.md` | 理解两层架构和 agent 角色时 |
+| `references/x-cli.clispec.yaml` | 想用 MCP 方式调 x-cli 自己，或需要结构化的命令清单时 |
+| `templates/business-skill.yaml` | 第四步规划业务 skill 信息时（**规划文档，不是 x 消费的 workflow 格式**）|
 | `distribution.md` | 首次拿到这个 skill 时先读——知道怎么打包、怎么分发 |
 | `examples/` | 写 workflow 前看参考实现 |
 
