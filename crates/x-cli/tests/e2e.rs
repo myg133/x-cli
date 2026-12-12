@@ -27,7 +27,9 @@ const BIN: &str = env!("CARGO_BIN_EXE_x");
 const SPEC: &str = include_str!("fixtures/petstore3.json");
 
 /// 子 workflow：列表 → 按数组下标取第一条 → 查详情 → exec 记录名字
-const CHILD_WF: &str = r#"
+///
+/// `echo` 在 Windows 上是 cmd 内建命令而不是可执行文件，所以命令数组要按平台生成。
+const CHILD_WF_TPL: &str = r#"
 name: e2e_pet_probe
 inputs:
   - name: status
@@ -48,12 +50,22 @@ steps:
         petId: "$steps.list.response.body.0.id"
   - name: record
     depends_on: [detail]
-    command: ["echo", "$steps.detail.response.body.name"]
+    command: __RECORD_CMD__
 outputs:
   pet_id: "$steps.detail.response.body.id"
   pet_name: "$steps.detail.response.body.name"
   recorded: "$steps.record.exec.stdout"
 "#;
+
+#[cfg(windows)]
+const RECORD_CMD: &str = r#"["cmd", "/C", "echo", "$steps.detail.response.body.name"]"#;
+
+#[cfg(not(windows))]
+const RECORD_CMD: &str = r#"["echo", "$steps.detail.response.body.name"]"#;
+
+fn child_wf() -> String {
+    CHILD_WF_TPL.replace("__RECORD_CMD__", RECORD_CMD)
+}
 
 /// 父 workflow：嵌套调用子 workflow
 const PARENT_WF: &str = r#"
@@ -183,7 +195,7 @@ fn run_serve(skill: &Path, base_url: &str, request: &str) -> (bool, String, Stri
 fn e2e_public_spec_emit_serve_and_call_nested_workflow() {
     let dir = TempDir::new("pipeline");
     let spec = dir.write("petstore3.json", SPEC);
-    let child_wf = dir.write("child.yaml", CHILD_WF);
+    let child_wf = dir.write("child.yaml", &child_wf());
     let parent_wf = dir.write("parent.yaml", PARENT_WF);
     let skill = dir.path.join("skill");
 
@@ -273,7 +285,7 @@ fn e2e_public_spec_emit_serve_and_call_nested_workflow() {
 fn e2e_serve_refuses_exec_workflow_without_allow_exec() {
     let dir = TempDir::new("gate");
     let spec = dir.write("petstore3.json", SPEC);
-    let child_wf = dir.write("child.yaml", CHILD_WF);
+    let child_wf = dir.write("child.yaml", &child_wf());
     let skill = dir.path.join("skill");
 
     let emit = Command::new(BIN)
