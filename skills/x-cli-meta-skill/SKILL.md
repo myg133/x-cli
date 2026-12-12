@@ -1,10 +1,15 @@
 ---
 name: x-cli-meta-skill
 description: >-
-  x-cli 造 skill 的 meta-skill，用于 Layer 1（分析构建层）。当用户提供 OpenAPI / CLI 文档、
-  希望"让 agent 能调这个后端"时加载此 skill。此 skill 教 agent 如何分析后端文档、理解业务域、
-  设计 workflow 编排、编写 CliSpec，最后用 x emit 打包成业务 skill。x 不是业务分析工具，是打包工具。
-  业务抽象（domain 划分、workflow 编排、CLI 封装）需要 agent 的智能参与。
+  用 x-cli（命令 `x`）把后端 OpenAPI 规格或命令行工具包装成 agent 可加载的业务 skill / MCP server。
+  触发场景（命中任一即加载）：用户给出 OpenAPI / swagger.json / swagger.yaml / 接口文档 URL，
+  要求"转成 skill""做成 MCP 工具""让 agent 能调这个后端"；用户给出 kubectl / rsql / mc / gh 等
+  CLI 的文档，要求"让 agent 能调这个 CLI"；用户想用 x-cli 写 workflow，把多个接口或命令编排成一个
+  业务能力；用户提到 x emit / x serve / x validate / CliSpec / workflow.yaml / mcp-tools.json；
+  已有的业务 skill 需要随源文档变更重新生成。本 skill 教 agent 分析后端语义、划分业务域、
+  设计 workflow 编排、编写 CliSpec，最后打包成业务 skill。x 是打包工具，不做业务分析——
+  业务抽象必须由 agent 完成。不适用于：x-cli 自身的源码开发（看仓库的 AGENTS.md / ARCHITECTURE.md）；
+  只是发一个普通 HTTP 请求（curl 足够）。
 ---
 
 # x-cli skill factory
@@ -149,10 +154,10 @@ tools:
     output: text
 ```
 
-`x` 提供 `x parse-cli-spec` 命令校验 CliSpec YAML 的格式：
+`x` **没有**独立的 CliSpec 校验子命令（只有 `parse` / `emit` / `serve` / `validate`）。`--cli-tools` 只在 `emit` 里被解析。想单独验证格式，拿一份 OpenAPI 跑一次 emit 即可——CliSpec 解析失败会在写出任何 skill 文件前中止（`--out` 目录会被创建出来，可能是空的）：
 
 ```bash
-x parse-cli-spec <cli-spec.yaml>
+x emit <openapi.yaml> --out ./generated/_cli_check --cli-tools <cli-spec.yaml>
 ```
 
 ### 3.3 识别业务域
@@ -238,122 +243,189 @@ workflows:
 
 ## 第五步：设计业务编排（workflow）
 
-这是**业务抽象的核心**。workflow 把多个步骤（无论是 OpenAPI 调用还是 CLI 命令）串成一个业务操作。
+这是**业务抽象的核心**。workflow 把多个步骤串成一个业务操作，对外只暴露**一个 tool**。
 
-### 4.1 典型场景：OpenAPI 多步编排
+### 5.0 三种步骤动作（每个步骤只能用一种）
 
-```yaml
-name: 买宠物并查询订单
-description: 先查宠物库存，有货就买，然后查订单状态
-steps:
-  - id: find_pet
-    endpoint: pet__get__/pet/{petId}   # ← OpenAPI endpoint
-    input:
-      petId: "$input.petId"
-  - id: place_order
-    endpoint: store__post__/store/order  # ← OpenAPI endpoint
-    depends_on: [find_pet]
-    input:
-      petId: "$steps.find_pet.id"
-      quantity: 1
-  - id: get_order
-    endpoint: store__get__/store/order/{orderId} # ← OpenAPI endpoint
-    depends_on: [place_order]
-    input:
-      orderId: "$steps.place_order.id"
-output: "$steps.get_order"
-```
+| 动作 | 字段 | 用途 |
+|---|---|---|
+| HTTP | `endpoint` + `inputs` | 调 OpenAPI 接口 |
+| 进程 | `command`（**参数数组**）+ `cwd` / `env` / `timeout_secs` | 跑本机命令、`ssh`、`kubectl` |
+| 嵌套 | `workflow` + `with` | 调用另一个已写好的 workflow |
 
-### 4.2 典型场景：CLI 多步编排
+写之前牢记三条硬规则：
+
+1. **步骤名是 `name`，不是 `id`**
+2. **HTTP 输入写在 `inputs.{path_params|query|headers|body}`，不是 `input`**
+3. **进程步骤是 `command: ["程序", "参数", …]` 数组，不是 `cli: 某个名字`**
+
+### 5.1 基础：OpenAPI 多步编排
 
 ```yaml
-name: 统计用户调用并保存到对象存储
-description: 每天从数据库统计用户调用信息，保存到 minio 对象存储
+name: 买宠物并查询订单          # 这个名字就是 tool 名，也是对外 ABI
+description: 创建宠物，再用返回的 id 回读详情
+inputs:
+  - name: petName
+    type: string
+    default: "fluffy"
 steps:
-  - id: query_stats
-    cli: 查询数据库                    # ← 引用 CliSpec 里的 tool name
-    input:
-      sql: "SELECT user_id, COUNT(*) AS calls FROM api_logs WHERE date = CURRENT_DATE GROUP BY user_id"
-      format: json
-      db: "$input.db_connection"       # ← 运行时传入，不同用户不同 DB
-  - id: save_to_storage
-    cli: 上传到对象存储                 # ← 引用 CliSpec 里的 tool name
-    depends_on: [query_stats]
-    input:
-      source: "$steps.query_stats.stdout"  # ← 上一步的输出作为输入
-      target: "$input.bucket/stats/{{date}}.json"
-      recursive: false
-output: "$steps.save_to_storage"
+  - name: create
+    endpoint: pet__post__pets
+    inputs:
+      body:
+        name: "$input.petName"
+  - name: read
+    depends_on: [create]
+    endpoint: pet__get__pets_petId
+    inputs:
+      path_params:
+        petId: "$steps.create.response.body.id"
+outputs:
+  pet_id: "$steps.create.response.body.id"
+  pet_name: "$steps.read.response.body.name"
 ```
 
-### 4.3 混合场景：OpenAPI + CLI 混合编排
+引用语法三种：
 
-workflow 可以混合 OpenAPI 和 CLI 步骤：
+| 写法 | 含义 |
+|---|---|
+| `$input.xxx` | workflow 的外部输入 |
+| `$steps.<name>.response.body.<path>` | 上一步 HTTP 响应的字段 |
+| 其他字符串 | 静态值 |
+
+列表也能取：`$steps.<name>.response.body.0.id`（数组用数字下标）。
+
+**引用必须占满整个字符串——没有模板插值**。这是最隐蔽的坑：写错了不报错，运行时把字面量原样发出去。
 
 ```yaml
-name: 生成报表并发布
-steps:
-  - id: fetch_data
-    endpoint: stats__get__/api/stats/daily  # ← OpenAPI
-    input:
-      date: "$input.date"
-  - id: generate_report
-    cli: 生成报表命令                      # ← CLI
-    depends_on: [fetch_data]
-    input:
-      data: "$steps.fetch_data.result"
-      format: pdf
-  - id: upload_report
-    cli: 上传到对象存储                    # ← CLI
-    depends_on: [generate_report]
-    input:
-      source: "$steps.generate_report.stdout"
-      target: "$input.bucket/reports/{{input.date}}.pdf"
-output: "$steps.upload_report"
+headers:
+  Authorization: "Bearer $steps.login.response.body.access_token"   # ❌ 真的会发 "Bearer $steps.login..."
+  Authorization: "$steps.login.response.body.access_token"          # ✅ 但少了 Bearer 前缀
 ```
 
-### 4.4 配置差异化（不同用户不同配置）
+要带前缀的 `Authorization`，**不要**在 header 里拼——用 serve 的 `--auth-bearer`、`auth.yaml`，或改成 `command: ["curl", …]` 进程步骤。
 
-**CLI 工具的参数（如 DB 连接串、minio endpoint）是运行时传入的**，不是写死在 workflow 里的。不同的终端用户使用同一个业务 skill，但传入不同的配置：
+**字段类型限制（最容易踩的一脚）**：`inputs` 下的 `path_params` / `query` / `headers` / `body` 四个都是 **`string → string` 的扁平 map**。所以——
+
+| 你想写 | 能不能 | 正确写法 |
+|---|---|---|
+| `body: { name: "$input.petName" }` | ✅ | 值可以是引用，运行时替换成真实值（**引用会保留原始类型**：输入是数字就是数字）|
+| `body: { age: 3 }` | ⚠️ 能过校验但会变字符串 | 字面量一律按字符串发出去（`"age": "3"`）。后端要真数字就改成 `age: "$input.age"` |
+| `body: { tags: [a, b] }` | ❌ 数组不支持 | 拆成 `tags_0` / `tags_1` 字段，或改用 `command` 步骤自己拼 JSON |
+| `body: "$steps.a.response.body"` | ❌ 值必须是 map | `body: { 字段: "$steps.a.response.body" }`（整包转发只能塞进一个字段名）|
+
+**body 里放一个引用，整包就在那个字段上**——不能"把上游 body 铺平到本地 body"。要真做整包转发，用进程步骤（`command: ["curl", …]`）。
+
+### 5.2 进程步骤：把本机命令纳入编排
 
 ```yaml
-# workflow.yaml — 用 $input 引用运行时参数
 steps:
-  - id: query_stats
-    cli: 查询数据库
-    input:
-      sql: "..."
-      db: "$input.db_connection"       # ← 用户 A 传 A 的 DB，用户 B 传 B 的 DB
-  
-  - id: save_to_storage
-    cli: 上传到对象存储
-    input:
-      target: "$input.bucket_url/stats.json"  # ← 用户 A 传 A 的 minio，用户 B 传 B 的 minio
+  - name: check
+    command: ["which", "vllm"]        # 数组，不经过 shell
+    allow_failure: true               # 失败不终止，交给下一步判断
+  - name: install
+    when: "$steps.check.exec.exit_code != 0"
+    command: ["pip", "install", "vllm"]
+    timeout_secs: 600
 ```
 
-Layer 2 调用时：
+- 进程步骤**不能**写 `inputs`；参数里直接用 `$input.x` / `$steps.<n>.…`
+- 输出信封：`$steps.<n>.exec.{exit_code,stdout,stderr}`，stdout 是 JSON 时还能用 `.exec.json.<path>`
+- 需要远程执行就写 `["ssh", "host", "…"]`——x-cli 不区分本地/远程，只按数组执行
+- **`x emit` 与 `x serve` 都必须显式加 `--allow-exec`**，否则拒绝。这是安全闸门，别绕过
 
-```json
-// 用户 A
-{"method":"workflow.run","params":{
-  "workflow":"统计用户调用并保存到对象存储",
-  "inputs":{
-    "db_connection":"postgres://user_a:pass@a-db:5432/stats",
-    "bucket_url":"s3://a-bucket"
-  }
-}}
+### 5.3 混合：HTTP + 进程在同一个 tool 里
 
-// 用户 B
-{"method":"workflow.run","params":{
-  "workflow":"统计用户调用并保存到对象存储",
-  "inputs":{
-    "db_connection":"mysql://user_b:pass@b-db:3306/stats",
-    "bucket_url":"s3://b-bucket"
-  }
-}}
+```yaml
+name: 取数并落盘
+steps:
+  - name: fetch
+    endpoint: stats__get__api_stats_daily
+    inputs:
+      query:
+        date: "$input.date"
+  - name: save
+    depends_on: [fetch]
+    command: ["sh", "-c", "cat > /tmp/stats.json"]
+    # 更稳妥的做法是传参数给一个脚本，而不是拼 shell 字符串
+outputs:
+  saved_to: "/tmp/stats.json"
+  rows: "$steps.fetch.response.body.rows"
 ```
 
----
+### 5.4 嵌套：把已验证的小能力组合起来
+
+```yaml
+name: 部署并验证
+steps:
+  - name: download
+    workflow: 下载模型
+    with:
+      model: "$input.model_id"
+  - name: serve
+    workflow: 启动服务
+    with:
+      path: "$steps.download.workflow.outputs.path"
+outputs:
+  port: "$steps.serve.workflow.outputs.port"
+```
+
+- `with` 是子 workflow 的输入映射，值支持 `$input.x` / `$steps.<n>.…`
+- 子层输出在 `$steps.<n>.workflow.outputs.<field>`
+- 引用不存在 / 成环 / 超过 8 层，**emit 阶段**就会拒绝
+- 嵌套步骤失败不会自动重试（子流程内部可能已有 retry）
+
+### 5.5 条件与重试
+
+```yaml
+steps:
+  - name: call
+    endpoint: pet__get__pets
+    when: "$input.mode == 'fast'"     # 为假 → 跳过，依赖它的步骤也跳过
+    retry:
+      attempts: 3                     # 含首次，1..=10
+      backoff_ms: 500                 # 线性退避，单次上限 60s
+```
+
+`when` 文法只有 `<引用> <比较符> <字面量>`，比较符 `== != > < >= <=`。
+**没有** `&&` / `||` / 括号 / 函数——条件复杂就拆成独立步骤，用 `allow_failure` + 退出码判断。
+
+只重试**值得重试**的失败：HTTP 5xx / 传输错误 / 非零退出码。**4xx 不重试**（请求本身有问题）。
+
+### 5.6 输入输出：别让 agent 猜
+
+```yaml
+inputs:
+  - name: mode
+    type: string
+    enum: ["fast", "slow"]        # 进 MCP inputSchema
+    required: true                 # 不写时：有 default 就非必填
+  - name: note
+    type: string
+    schema: { maxLength: 20 }      # 原样并入 property
+outputs:
+  the_id: "$steps.create.response.body.id"
+```
+
+- 不写 `outputs` → 返回"最后一步 body"（容易让 agent 猜错）
+- **多步流程建议总是写 `outputs`**，把 agent 真正需要的字段挑出来
+
+### 5.7 配置差异化（不同用户不同配置）
+
+**CLI 工具的参数（DB 连接串、minio endpoint）是运行时传入的**，不要写死在 workflow 里：
+
+```yaml
+inputs:
+  - name: db_connection
+    type: string
+  - name: bucket
+    type: string
+steps:
+  - name: query
+    command: ["rsql", "--db", "$input.db_connection", "--sql", "SELECT 1"]
+```
+
+同一个业务 skill，不同用户传不同 `$input.*` 即可。
 
 ## 第六步：验证 workflow（必做）
 
@@ -389,24 +461,32 @@ Caused by:
 分析完业务、写好 workflow 和 CliSpec 后，用 `x emit` 打包：
 
 ```bash
-# 纯 OpenAPI
+# 基础：OpenAPI + workflow（默认输出 markdown 格式）
 x emit <openapi.yaml> --out ./generated/<name>-skill \
     --workflow <workflow.yaml>
 
-# 纯 CLI 工具
-x emit --cli-spec <cli-spec.yaml> --out ./generated/<name>-skill \
-    --workflow <workflow.yaml>
-
-# OpenAPI + CLI 混合
+# 加 CLI 工具（flag 是 --cli-tools，注意不是 --cli-spec）
 x emit <openapi.yaml> --out ./generated/<name>-skill \
     --workflow <workflow.yaml> \
-    --cli-spec <cli-spec.yaml>
+    --cli-tools <cli-tools.yaml>
 
-# 指定格式（默认四种格式全出）
+# 生成 MCP 格式（mcp-tools.json + mcp-server.json）
 x emit <openapi.yaml> --out ./generated/<name>-skill \
     --workflow <workflow.yaml> \
     --format mcp
+
+# workflow 里有 command 步骤 → 必须加 --allow-exec，否则拒绝
+x emit <openapi.yaml> --out ./generated/<name>-skill \
+    --workflow <workflow.yaml> \
+    --allow-exec
+
+# 让 emit 顺手推断「创建→回读」组合，产出草稿到 workflows/_candidates/
+x emit <openapi.yaml> --out ./generated/<name>-skill --cluster
 ```
+
+**一次只出一种格式**，要多种就分别 emit 到不同目录。`--format` 取值：`markdown`（默认）/ `anthropic` / `openai` / `mcp`。
+
+> 注意：`x emit` 的 `<openapi>` 是**必填位置参数**。纯 CLI、没有 OpenAPI 的场景目前还得给一份极简 spec（至少一个 endpoint 占位）。
 
 `x emit` 做的事：
 - 解析 OpenAPI 生成 IR
@@ -427,28 +507,62 @@ x emit <openapi.yaml> --out ./generated/<name>-skill \
 
 ## 第八步：验证生成的 skill
 
-打包后，验证业务 skill 是否可用：
+打包后，验证业务 skill 是否可用。**按这个顺序**，遇到问题再往下走：
 
 ```bash
-# 查看 SKILL.md（业务 skill 入口）
-cat ./generated/<name>-skill/SKILL.md
+# ① 看产物（SKILL.md 是业务 skill 入口，endpoints/ 每接口一份）
+ls ./generated/<name>-skill
 
-# 启动 MCP 服务测试
-echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | \
-    x serve --skill ./generated/<name>-skill
+# ② 起服务验证（推荐：MCP over HTTP，不碰 stdin 管道，跨平台一致）
+x serve --skill ./generated/<name>-skill --http 127.0.0.1:18080
+# 另开一个终端：
+curl -s -X POST http://127.0.0.1:18080/mcp -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+# PowerShell：
+# Invoke-RestMethod -Uri 'http://127.0.0.1:18080/mcp' -Method Post `
+#   -ContentType 'application/json' -Body '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
-# 测试 OpenAPI workflow
+# ③ 真跑一个 workflow（MCP 通道：tool 名就是 workflow 名）
+curl -s -X POST http://127.0.0.1:18080/mcp -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call",
+       "params":{"name":"买宠物并查询订单","arguments":{"petName":"fluffy"}}}'
+```
+
+**注意协议分层**——两种通道的 method 名字不一样，混用会得到 `-32601` / `-32700`：
+
+| 通道 | 启动方式 | 可用 method |
+|---|---|---|
+| 自定义 JSON-RPC | `x serve --skill DIR` | `ping` / `call` / `workflow.run` —— **没有 `tools/list`** |
+| MCP | `x serve --skill DIR --mcp`（或 `--http ADDR`，隐含 `--mcp`）| `initialize` / `tools/list` / `tools/call` |
+
+`--http` 只支持 `POST /mcp`，**没有 SSE 流式**：长 workflow 会一直占着那个请求直到完成。
+
+### stdio 通道的坑（Windows）
+
+`echo '{...}' | x serve ...` 在 bash / zsh 下没问题。**PowerShell 7 下可能默认给管道喂 UTF-8 BOM**，x 收到 BOM 会直接回 `-32700 Parse error ... column 1`。修法二选一：
+
+```powershell
+# ① 关掉 BOM
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+'{"jsonrpc":"2.0","id":1,"method":"ping"}' | x serve --skill .\generated\<name>-skill
+
+# ② 干脆用 --http（见上）
+```
+
+```bash
+# bash / zsh：stdio 下 ping 通了再跑 workflow
+echo '{"jsonrpc":"2.0","id":1,"method":"ping"}' | x serve --skill ./generated/<name>-skill
 echo '{"jsonrpc":"2.0","id":2,"method":"workflow.run","params":{
-  "workflow":"买宠物并查询订单","inputs":{"petId":"1"}
+  "workflow":"买宠物并查询订单","inputs":{"petName":"fluffy"}
 }}' | x serve --skill ./generated/<name>-skill
+```
 
-# 测试 CLI workflow（不同用户不同配置）
+CLI 类 workflow 的配置（DB 连接串、bucket）是**运行时输入**，同一个 skill 换 inputs 就能给另一个用户用：
+
+```bash
 echo '{"jsonrpc":"2.0","id":3,"method":"workflow.run","params":{
   "workflow":"统计用户调用并保存到对象存储",
-  "inputs":{
-    "db_connection":"postgres://user:pass@host:5432/db",
-    "bucket_url":"s3://my-bucket"
-  }
+  "inputs":{"db_connection":"postgres://user:pass@host:5432/db","bucket_url":"s3://my-bucket"}
 }}' | x serve --skill ./generated/<name>-skill
 ```
 
@@ -466,18 +580,20 @@ echo '{"jsonrpc":"2.0","id":3,"method":"workflow.run","params":{
 
 匹配以下任一即加载：
 
-- 用户提供 OpenAPI 文件 / URL，说"做 skill" / "让 agent 能调这个后端"
-- 用户说"用 x-cli 处理这个 OpenAPI"
-- 用户提供 CLI 工具（如 `kubectl`、`rsql`、`mc`），说"让 agent 能调这个 CLI"
+- 用户提供 OpenAPI / `swagger.json` / `swagger.yaml` / 接口文档 URL，说"做 skill" / "做成 MCP 工具" / "让 agent 能调这个后端"
+- 用户说"用 x-cli 处理这个 OpenAPI" / "用 x emit 打包"
+- 用户提供 CLI 工具（如 `kubectl`、`rsql`、`mc`、`gh`），说"让 agent 能调这个 CLI"
 - 用户说"把 rsql 和 minio-cli 串起来做一个业务单元"
+- 用户要用 workflow 把多个接口 / 命令编排成一个业务能力（有前置查询、有失败重试、要链式传参）
 - 用户问"怎么把后端 OpenAPI 变成 agent skill"
-- 已有 skill 加载失败，用户说"重新生成" / "源变了，刷新一下"
+- 用户提到 `CliSpec` / `mcp-tools.json` / `workflow.yaml`，且目标是产出可交付的 skill
+- 已有业务 skill 加载失败或源文档变了，用户说"重新生成" / "刷新一下"
 
 **不匹配**（不要加载）：
 
 - 用户已经有现成的业务 skill 目录（加载那个业务 skill——它自己在 Layer 2 运行）
 - 用户只想跑一个**非 OpenAPI** 的 HTTP 请求（直接 curl 即可）
-- 用户问 x-cli 的实现细节（看项目根的 `ARCHITECTURE.md`）
+- 用户问 x-cli 的实现细节 / 要改 x-cli 源码（看项目根的 `AGENTS.md` / `ARCHITECTURE.md`）
 - 平台不是 Windows / Linux / macOS（x-cli npm 包支持这三平台）
 
 ---
@@ -505,8 +621,8 @@ echo '{"jsonrpc":"2.0","id":3,"method":"workflow.run","params":{
 - **OpenAPI 和 CLI 是平行的一等公民**——用同样的 workflow 抽象
 - **CLI 工具没有规范，需要你读文档后写 CliSpec YAML**
 - **workflow 的配置参数是运行时传入的**——不同用户用同一个 skill，传不同配置
-- **三种输出格式互不冲突**：可以同时 emit 多份喂给多种 agent
-- **serve 是 stdio JSON-RPC**，stdout 数据 / stderr logging。关闭 stdin = serve 退出
+- **四种输出格式**（markdown / anthropic / openai / mcp），一次 emit 出一种，可多次 emit 到不同目录
+- **serve 三种传输**：stdio JSON-RPC（默认）/ `--mcp`（MCP over stdio）/ `--http ADDR`（MCP over HTTP，`POST /mcp`）。stdio 下关闭 stdin = 退出
 - **业务 skill 产物默认在 `generated/`**，不进 git
 
 ---
@@ -514,8 +630,12 @@ echo '{"jsonrpc":"2.0","id":3,"method":"workflow.run","params":{
 ## 给 agent 的硬性提示
 
 1. **不要直接 `x emit` 就完事**——先分析、理解业务、写 workflow 和 CliSpec，再 emit
-2. **workflow 是业务抽象的核心**——把多个步骤（OpenAPI / CLI / 混合）串成一个业务操作
+2. **workflow 是业务抽象的核心**——把多个步骤（HTTP / 进程 / 嵌套）串成一个业务操作，对外只暴露一个 tool
 3. **CLI 工具需要你写 CliSpec YAML**——没有规范，只能靠你读文档
+3.5. **含 `command` 步骤的 workflow 是高危能力**——`emit` 与 `serve` 都必须显式 `--allow-exec`；没有它会被拒绝，这是有意的
+3.6. **`when` 只有 `== != > < >= <=`**——想要 `&&` / `||` 就拆成两个步骤，用 `allow_failure` + 退出码表达
+3.7. **多步流程要写 `outputs`**——否则 agent 拿到的是"最后一步 body"，很容易猜错
+3.8. **引用必须占满整个值**——`"Bearer $steps.x.response.body.token"` 不会被替换，会原样发出去且**不报错**。校验器抓不到这种错，只能靠你写字面量时守住这条
 4. **配置参数用 `$input.*` 引用**——让不同用户传入不同配置
 5. **不要在 fixture 里写真实网络调用**——所有验证用本地 mock server
 6. **不要改 Endpoint.id 格式**（`<Domain>__<method>__<sanitized_path>`）——已发布的 skill 全靠这个 id

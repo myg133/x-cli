@@ -370,7 +370,7 @@ CliSpec YAML 由 **FDE 的 agent** 分析 CLI 文档后手工写，x-cli 只负�
 | `skills/x-cli-meta-skill/` | **手写的 meta-skill**（`x-cli skill factory`），**纯文档、不含 binary**：`SKILL.md` + `distribution.md` + 5 个 examples + 5 个 references | agent 加载它来**造**业务 skill（教 agent 用 x-cli） |
 | `out/<name>/`、`generated/<name>/` | 运行时产物（`x emit` 写出，如 superset 的 276 endpoint skill） | 不进 git，随时可删可重生成 |
 
-`skills/x-cli-meta-skill/` 是本仓库**独有的** — 不是 x-cli 自带，是项目作者为了"让 agent 自动化造 skill"额外写的。它的 frontmatter 用 `name: x-cli skill factory`，**当 agent 收到"用 x-cli 把 OpenAPI 转成 skill"的请求时自动加载**。
+`skills/x-cli-meta-skill/` 是本仓库**独有的** — 不是 x-cli 自带，是项目作者为了"让 agent 自动化造 skill"额外写的。它的 frontmatter 是 `name: x-cli-meta-skill`（`# x-cli skill factory` 只是正文标题，**不是** frontmatter 的 name），**当 agent 收到"用 x-cli 把 OpenAPI 转成 skill"的请求时自动加载**。
 
 > 为什么不在 `out/` 下：`out/` 的语义是"可随时删除、可重新生成的产物"，而 meta-skill 是**手写源文件**；`x-cli-core` 的测试还通过 `include_str!` 在编译期引用它的 CliSpec，放产物目录里语义打架。
 

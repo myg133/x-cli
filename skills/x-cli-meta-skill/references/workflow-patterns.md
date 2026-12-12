@@ -69,9 +69,15 @@ inputs:
 
 **注意**：
 
+- **引用必须占满整个字符串**，没有模板插值。`"Bearer $steps.login.response.body.token"` 不会被替换——运行时原样当字面量发出去，而且**校验不报错**。要带前缀的 header，用 `--auth-bearer` / `auth.yaml` / 进程步骤
 - `$steps.<name>.response.body.<path>` 里 `<path>` 是 JSON 字段路径，**点号分隔**
 - 如果路径里某字段不存在 → step 失败，错误码 `-32011`
-- 数组用 `$steps.x.response.body.users.0.id`（v0.1 不支持数字索引，要用业务字段名定位）
+- 数组用数字下标：`$steps.x.response.body.users.0.id`
+- **`inputs` 下的四个 map（`path_params` / `query` / `headers` / `body`）都是 `string → string`**：
+  - 值是引用 → 保留原始类型（输入是数字就是数字）
+  - 值是字面量 → **一律当字符串发出去**（`age: 3` 会变成 `"age": "3"`）
+  - 值是数组或嵌套 map → **直接解析失败**（`invalid type: sequence, expected a string`）
+- **不认识的字段会被静默忽略**：step 上的 `description`、workflow 上的 `priority` 都能过校验，但不会出现在任何产物里。别指望它们传给 agent——要影响 agent 行为，把信息写进 workflow 的 `description`（这个字段是生效的，会成为 tool 描述）
 
 ## DAG 依赖（`depends_on`）
 
@@ -82,8 +88,18 @@ name: 平行获取宠物和订单
 steps:
   - name: summarize
     depends_on: [fetch_pet, fetch_order]   # 显式声明依赖
+    endpoint: pet__get__pets_petId         # 每个步骤都必须有一个动作
+    inputs:
+      path_params:
+        petId: "$steps.fetch_pet.response.body.id"
   - name: fetch_pet
+    endpoint: pet__get__pets_petId
+    inputs:
+      path_params: { petId: "1" }
   - name: fetch_order
+    endpoint: store__get__store_orders_orderId
+    inputs:
+      path_params: { orderId: "1" }
 ```
 
 拓扑序：`fetch_pet` + `fetch_order` 同层（按数组位置，先写的先跑）→ `summarize` 在它们之后。
@@ -171,14 +187,32 @@ name: ETL：从 A 拉数据转存到 B
 steps:
   - name: pull_from_a
     endpoint: A__get__api_data
-  - name: transform
+  - name: write_to_b
     depends_on: [pull_from_a]
-    # 假设 transform 在后端有专用 endpoint，或：
-    # 写一个外部 transform step（v0.1 不支持，要等 v0.2）
     endpoint: B__post__api_data
     inputs:
-      body: "$steps.pull_from_a.response.body"
+      body:
+        # body 是扁平 map，不能整包铺开上游 body。
+        # 字段名对齐时逐个映射；对不齐就改用 command 步骤自己拼 JSON。
+        payload: "$steps.pull_from_a.response.body"
 ```
+
+如果上游 body 是对象且字段名与下游一致，逐个映射：
+
+```yaml
+      body:
+        name: "$steps.pull_from_a.response.body.name"
+        age: "$steps.pull_from_a.response.body.age"
+```
+
+真要"原样转发整个 body"，只能用进程步骤：
+
+```yaml
+  - name: write_to_b
+    command: ["curl", "-sS", "-X", "POST", "$input.b_url", "-H", "Content-Type: application/json", "-d", "$steps.pull_from_a.response.body"]
+```
+
+（`command` 元素的引用会替换成文本；对象会被序列化成 JSON 字符串。）
 
 ### 模式 D：扇出汇总
 
@@ -199,11 +233,19 @@ steps:
     endpoint: Aggregator__post__api_v1_aggregate
     inputs:
       body:
-        items:
-          - "$steps.detail_a.response.body"
-          - "$steps.detail_b.response.body"
-          - "$steps.detail_c.response.body"
+        # ⚠️ 不能写 items: [a, b, c] —— body 是扁平 string→string map，数组会解析失败
+        item_a: "$steps.detail_a.response.body"
+        item_b: "$steps.detail_b.response.body"
+        item_c: "$steps.detail_c.response.body"
 ```
+
+**数组型 body 是目前最硬的限制**。三种绕法：
+
+1. **改成扁平字段**（上面这样）——下游能接受 `item_a/item_b/item_c` 就完事；
+2. **用进程步骤自己拼**：`command: ["python", "-c", "…"]`，把三段 JSON 塞进 `$steps...` 引用；
+3. **先落盘再转发**：进程步骤写文件 → 另一个进程步骤 `curl -d @file`。
+
+如果要扇出的不是 3 个而是 N 个，workflow **没有 `for_each`**——必须手工展开成固定个数的步骤，或者改用 `command` 步骤跑一个循环脚本。
 
 ## 本地进程步骤（`command`）
 

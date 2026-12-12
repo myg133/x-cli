@@ -8,23 +8,27 @@
 
 - 没装：跑 `pnpm install -g @myg133/x-cli`（或 `npm install -g @myg133/x-cli`）
 - 装了但找不到：重开 shell（PATH 修改对新 shell 才生效）
-- 平台不支持：当前只 Windows x64。macOS/Linux 用户：
-  - 本机有 Rust：`cargo install x-cli`（从 crates.io） 或 `cargo build --release` 后 `cp target/release/x /usr/local/bin/`
-  - 不想编译：等 cross-compile CI（看 `packages/x-cli-npm/README.md`）
+- **npm 包已内置三平台二进制**：`x-linux-x64` / `x-win32-x64.exe` / `x-darwin-arm64`。`install.js` 按 `process.platform-process.arch` 选一个 spawn，其他组合（如 Linux arm64、macOS x64）目前没有产物
+- 没有对应产物时：本机装 Rust 后 `cargo build --release`（产物在 `target/release/x`），或从仓库 `cargo install --path crates/x-cli`
 
 ## 按错误码
 
 ### `-32700` JSON 解析错误
 
-**现象**：serve 报 `parse error: ...`，stdout 立刻 EOF。
+**现象**：serve 报 `parse error: ...` / `invalid JSON-RPC: expected value at line 1 column 1`。
 
-**原因**：request 不是合法 JSON（漏引号、缺逗号、UTF-8 BOM）。
+**原因**：request 不是合法 JSON。**最常见的是 UTF-8 BOM**，其次才是漏引号、缺逗号。
 
 **修复**：
 
+- **UTF-8 BOM（Windows）**：PowerShell 7 的 `$OutputEncoding` 若带 BOM，`'{...}' | x serve` 会让 x 收到 `EF BB BF` 开头的输入，第一列就解析失败。修法：
+  ```powershell
+  $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+  ```
+  或改用 `--http` 传输，不走 stdin 管道。
 - agent 端 `json.dumps(...)` 之前 `ensure_ascii=False`（中文不要 escape）
-- Windows 平台注意换行（`\r\n` vs `\n`）—— serve 用 `lines()` 分割，`\r` 会卡在 token 里
 - 一行一个 JSON，**不要**用 pretty-print 多行
+- CRLF **不是**问题：serve 用 `BufReader::lines()`，会自动剥掉行尾 `\r`
 
 ### `-32600` 无效请求
 

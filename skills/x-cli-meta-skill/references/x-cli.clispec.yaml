@@ -69,6 +69,28 @@ tools:
               - anthropic
               - openai
               - mcp
+      - name: allow_exec
+        description: Allow local process steps (command) in workflows. Denied by default.
+        flag: --allow-exec
+        schema:
+          name: boolean
+          json_schema:
+            type: boolean
+      - name: cluster
+        description: Infer create-then-read workflow drafts into workflows/_candidates/
+        flag: --cluster
+        schema:
+          name: boolean
+          json_schema:
+            type: boolean
+      - name: cluster_max
+        description: Max number of candidate drafts (default 20)
+        flag: --cluster-max
+        default: 20
+        schema:
+          name: integer
+          json_schema:
+            type: integer
     output: text
 
   - name: x_validate
@@ -138,6 +160,20 @@ tools:
         description: Custom header (KEY=VALUE format)
         flag: --auth-header
         repeatable: true
+        schema:
+          name: string
+          json_schema:
+            type: string
+      - name: allow_exec
+        description: Allow executing local process steps (command). Denied by default.
+        flag: --allow-exec
+        schema:
+          name: boolean
+          json_schema:
+            type: boolean
+      - name: http
+        description: Listen as MCP Streamable HTTP on ADDR (e.g. 127.0.0.1:8080), route POST /mcp. Implies --mcp. No SSE streaming.
+        flag: --http
         schema:
           name: string
           json_schema:

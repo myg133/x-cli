@@ -1,7 +1,13 @@
 # 业务 Skill 生成模板 — 使用示例
 #
-# 此文件展示如何用 templates/business-skill.yaml 生成请假申请 skill。
-# 这是一个完整的示例，展示了从模板到产出的全过程。
+# 此文件展示如何用 templates/business-skill.yaml 规划一个请假申请 skill。
+#
+# ⚠️ 这是**规划文档**，不是 x 能直接消费的 workflow.yaml：
+#    - x 的 workflow 文件是「一个文件一个 workflow」（name / inputs / steps / outputs），
+#      没有外层 `workflows:` 数组。
+#    - 这里的 `meta` / `sources` / `domains` / `priority` 都是给人看的，emit 不读。
+#    - 真正要写进 workflow.yaml 时，按 references/workflow-patterns.md 的格式重写，
+#      并逐个用 `x validate` 过一遍。
 
 # ============================================================
 # 元信息
@@ -108,16 +114,22 @@ workflows:
         endpoint: Leave__get__/api/v1/leave/types
         depends_on: [login]
         inputs:
-          headers:
-            Authorization: "Bearer $steps.login.response.body.access_token"
+          # ⚠️ 不能写 "Bearer $steps.login.response.body.access_token"：
+          # 引用必须占满整个值，带前缀的拼接会被原样当字面量发出去（且不报错）。
+          # 需要 "Bearer <token>" 就配 skill 的 auth.yaml，或 serve --auth-bearer。
+          # 见 references/auth-patterns.md
+
             
       - name: submit_leave
         description: 提交请假申请
         endpoint: Leave__post__/api/v1/leave/requests
         depends_on: [login]
         inputs:
-          headers:
-            Authorization: "Bearer $steps.login.response.body.access_token"
+          # ⚠️ 不能写 "Bearer $steps.login.response.body.access_token"：
+          # 引用必须占满整个值，带前缀的拼接会被原样当字面量发出去（且不报错）。
+          # 需要 "Bearer <token>" 就配 skill 的 auth.yaml，或 serve --auth-bearer。
+          # 见 references/auth-patterns.md
+
           body:
             leave_type: "$input.leave_type"
             start_date: "$input.start_date"
@@ -129,8 +141,11 @@ workflows:
         endpoint: Notification__post__/api/v1/notifications
         depends_on: [submit_leave]
         inputs:
-          headers:
-            Authorization: "Bearer $steps.login.response.body.access_token"
+          # ⚠️ 不能写 "Bearer $steps.login.response.body.access_token"：
+          # 引用必须占满整个值，带前缀的拼接会被原样当字面量发出去（且不报错）。
+          # 需要 "Bearer <token>" 就配 skill 的 auth.yaml，或 serve --auth-bearer。
+          # 见 references/auth-patterns.md
+
           body:
             user_id: "$steps.login.response.body.user_id"
             message: "您的请假申请已提交，申请ID: $steps.submit_leave.response.body.request_id"
@@ -167,5 +182,7 @@ workflows:
         endpoint: Leave__get__/api/v1/leave/requests
         depends_on: [login]
         inputs:
-          headers:
-            Authorization: "Bearer $steps.login.response.body.access_token"
+          # ⚠️ 不能写 "Bearer $steps.login.response.body.access_token"：
+          # 引用必须占满整个值，带前缀的拼接会被原样当字面量发出去（且不报错）。
+          # 需要 "Bearer <token>" 就配 skill 的 auth.yaml，或 serve --auth-bearer。
+          # 见 references/auth-patterns.md
