@@ -160,6 +160,25 @@ x emit examples/petstore.yaml --out ./out/petstore-mcp --format mcp
 
 MCP 走独立的 `McpEmitter`，不经过 `SkillEmitter` trait —— 它需要同时拿到 `ApiSpec` + `Workflow[]` + `CliSpec` 三份输入。
 
+#### 大 spec 下的工具清单（过滤与分页）
+
+Superset 那类 276 接口的 spec，一个 `tools/list` 会把几百个 tool 塞满 agent 上下文。`tools/list` 支持可选参数**按需收窄**：
+
+| 参数 | 作用 |
+|---|---|
+| `filters.query` | 在 tool 名 + 描述里做不区分大小写的子串匹配 |
+| `filters.kind` | `workflow` / `endpoint` / `cli` |
+| `filters.domain` | 只要某个 domain 下的透传工具（workflow / cli 不属于任何 domain，会被排除）|
+| `pageSize` | 每页条数（1–200）|
+| `cursor` | 上一页响应里的 `nextCursor`，用于取下一页 |
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/list",
+ "params":{"filters":{"kind":"workflow"},"pageSize":20}}
+```
+
+**不传任何参数时行为与以前完全一致**：返回全部工具、响应里没有 `nextCursor`。分页只在客户端显式给 `pageSize` 时生效——很多客户端不跟随 cursor，默认切页会让它们"丢工具"。`cursor` 当前是不透明字符串（偏移量），传非法值返回 `-32602`。
+
 适合：支持 **stdio 传输**的 MCP 客户端（当前 `x serve --mcp` 只实现 stdio，HTTP Streamable 尚未实现）。
 
 ---

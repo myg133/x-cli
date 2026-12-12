@@ -86,6 +86,7 @@ pub async fn serve_mcp<R, W>(
             line,
             &spec,
             &all_workflows,
+            &workflows,
             cli_spec.as_deref(),
             &executor,
             &mut initialized,
@@ -127,6 +128,7 @@ pub(crate) async fn handle_mcp_line(
     line: &str,
     spec: &ApiSpec,
     all_workflows: &BTreeMap<String, Arc<Workflow>>,
+    user_workflows: &BTreeMap<String, Arc<Workflow>>,
     cli_spec: Option<&CliSpec>,
     executor: &Arc<WorkflowExecutor>,
     initialized: &mut bool,
@@ -167,10 +169,18 @@ pub(crate) async fn handle_mcp_line(
 
         METHOD_TOOLS_LIST => {
             let tools = build_mcp_tools(spec, all_workflows, cli_spec);
+            let meta = tool_meta(spec, user_workflows, cli_spec);
+            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let (selected, next_cursor) = select_tools(tools, &meta, &params)?;
+
+            let mut result = serde_json::json!({ "tools": selected });
+            if let Some(cursor) = next_cursor {
+                result["nextCursor"] = Value::String(cursor);
+            }
             Ok(Some(RpcResponse {
                 jsonrpc: "2.0".to_string(),
                 id,
-                result: Some(serde_json::json!({ "tools": tools })),
+                result: Some(result),
                 error: None,
             }))
         }
@@ -337,6 +347,121 @@ pub(crate) fn build_all_workflows(
 
 /// 从 IR 构建 MCP tools 列表（用于 tools/list 响应）。
 /// 只返回 workflow 和 CLI 工具，不直接暴露 endpoint。
+/// 工具的分类元数据：工具名 → (种类, domain)
+///
+/// 用来支持 `tools/list` 的过滤。透传工具的 domain 来自它对应的 endpoint。
+fn tool_meta(
+    spec: &ApiSpec,
+    user_workflows: &BTreeMap<String, Arc<Workflow>>,
+    cli_spec: Option<&CliSpec>,
+) -> BTreeMap<String, (&'static str, Option<String>)> {
+    let mut meta: BTreeMap<String, (&'static str, Option<String>)> = BTreeMap::new();
+
+    // 先放 endpoint 透传（优先级最低）
+    for ep in spec.endpoints.values() {
+        meta.insert(
+            workflow_name_for_endpoint(ep),
+            ("endpoint", Some(ep.domain.clone())),
+        );
+    }
+    // 用户定义的 workflow 覆盖同名透传
+    for name in user_workflows.keys() {
+        meta.insert(name.clone(), ("workflow", None));
+    }
+    if let Some(cs) = cli_spec {
+        for ct in &cs.tools {
+            meta.insert(ct.name.clone(), ("cli", None));
+        }
+    }
+    meta
+}
+
+/// 按 `tools/list` 的参数做过滤与分页。
+///
+/// **默认行为不变**：不带任何参数时返回全部工具、不带 `nextCursor`。
+/// 分页只在客户端显式给 `pageSize` 时生效——很多客户端不跟随 cursor，
+/// 默认切页会让它们"丢工具"。
+///
+/// 支持的参数：
+/// - `filters.query`：在 name + description 里做不区分大小写的子串匹配
+/// - `filters.kind`：`workflow` / `endpoint` / `cli`
+/// - `filters.domain`：只保留该 domain 的透传工具
+/// - `pageSize` + `cursor`：分页（cursor 是不透明字符串，当前是偏移量）
+fn select_tools(
+    tools: Vec<Value>,
+    meta: &BTreeMap<String, (&'static str, Option<String>)>,
+    params: &Value,
+) -> Result<(Vec<Value>, Option<String>), RpcError> {
+    let filters = params.get("filters").cloned().unwrap_or(Value::Null);
+    let kind = filters.get("kind").and_then(|v| v.as_str());
+    let domain = filters.get("domain").and_then(|v| v.as_str());
+    let query = filters
+        .get("query")
+        .and_then(|v| v.as_str())
+        .map(|q| q.to_lowercase());
+
+    let filtered: Vec<Value> = tools
+        .into_iter()
+        .filter(|tool| {
+            let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let desc = tool
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let (tool_kind, tool_domain) = meta.get(name).cloned().unwrap_or(("workflow", None));
+
+            if let Some(kind) = kind {
+                if tool_kind != kind {
+                    return false;
+                }
+            }
+            if let Some(domain) = domain {
+                if tool_domain.as_deref() != Some(domain) {
+                    return false;
+                }
+            }
+            if let Some(q) = &query {
+                if !format!("{name}\n{desc}").to_lowercase().contains(q) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    // 没有 pageSize → 不分页，返回全部（保持向后兼容）
+    let Some(page_size) = params
+        .get("pageSize")
+        .and_then(|v| v.as_u64())
+        .map(|n| n.clamp(1, 200) as usize)
+    else {
+        return Ok((filtered, None));
+    };
+
+    let offset = match params.get("cursor").and_then(|v| v.as_str()) {
+        None => 0,
+        Some(cursor) => cursor.parse::<usize>().map_err(|_| RpcError {
+            code: x_cli_core::protocol::error_code::INVALID_PARAMS,
+            message: format!("invalid cursor: `{cursor}`"),
+            data: None,
+        })?,
+    };
+
+    let total = filtered.len();
+    if offset >= total {
+        return Ok((Vec::new(), None));
+    }
+    let end = (offset + page_size).min(total);
+    let page = filtered[offset..end].to_vec();
+    let next = if end < total {
+        Some(end.to_string())
+    } else {
+        None
+    };
+
+    Ok((page, next))
+}
+
 fn build_mcp_tools(
     _spec: &ApiSpec,
     all_workflows: &BTreeMap<String, Arc<Workflow>>,

@@ -29,6 +29,7 @@ use x_cli_core::protocol::RpcResponse;
 struct HttpState {
     spec: Arc<ApiSpec>,
     all_workflows: BTreeMap<String, Arc<Workflow>>,
+    user_workflows: BTreeMap<String, Arc<Workflow>>,
     cli_spec: Option<Arc<CliSpec>>,
     executor: Arc<WorkflowExecutor>,
 }
@@ -70,6 +71,7 @@ pub async fn serve_mcp_http_with_listener(
     let state = Arc::new(HttpState {
         spec,
         all_workflows,
+        user_workflows: workflows,
         cli_spec,
         executor,
     });
@@ -97,6 +99,7 @@ async fn handle(State(state): State<Arc<HttpState>>, body: Bytes) -> Response {
         line,
         &state.spec,
         &state.all_workflows,
+        &state.user_workflows,
         state.cli_spec.as_deref(),
         &state.executor,
         &mut initialized,
