@@ -718,8 +718,13 @@ fn resolve_value(
 
 fn lookup_path(root: &Value, path: &[String]) -> Option<Value> {
     let mut cur = root;
-    for p in path {
-        cur = cur.get(p.as_str())?;
+    for seg in path {
+        let next = match cur {
+            // 数组用数字下标取：`$steps.list.response.body.0.id`
+            Value::Array(items) => items.get(seg.parse::<usize>().ok()?)?,
+            _ => cur.get(seg.as_str())?,
+        };
+        cur = next;
     }
     Some(cur.clone())
 }

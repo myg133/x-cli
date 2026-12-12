@@ -893,6 +893,43 @@ async fn exec_step_allow_failure_continues_and_keeps_failure_record() {
     assert_eq!(steps[1]["failed"], false, "后续步骤应正常执行: {v}");
 }
 
+#[tokio::test]
+async fn array_index_out_of_range_fails_with_clear_message() {
+    // 数组下标支持的正向用例在二进制级 E2E 里；这里锁住越界时的行为
+    let (base, _handle) = spawn_local_server(r#"[{"id":1}]"#.to_string()).await;
+
+    let yaml = r#"
+name: idx-oob
+steps:
+  - name: h1
+    endpoint: echo__get__anything_path
+    inputs:
+      path_params:
+        path: "demo"
+  - name: h2
+    endpoint: echo__get__anything_path
+    inputs:
+      path_params:
+        path: "$steps.h1.response.body.5.id"
+"#;
+    let wf = workflow(yaml);
+    let mut wfs = BTreeMap::new();
+    wfs.insert(wf.name.clone(), wf.clone());
+    let req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"workflow.run","params":{{"workflow":{:?},"inputs":{{}}}}}}"#,
+        wf.name
+    );
+    let resp = run_rpc(spec_with_base(&base), wfs, &req).await;
+    let v: serde_json::Value = serde_json::from_str(&resp[0]).expect("parse resp");
+
+    assert_eq!(v["error"]["code"], -32012, "越界应报输入非法: {v}");
+    let msg = v["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("response.body.5.id") || msg.contains("not found"),
+        "错误信息应指出取不到的路径: {v}"
+    );
+}
+
 // ─────────────────── 同层执行顺序（回归）───────────────────
 
 #[tokio::test]
